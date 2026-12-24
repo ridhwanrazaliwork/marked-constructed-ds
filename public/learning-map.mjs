@@ -2,7 +2,7 @@ export function masteryBand(percentage) {
   const value = Number(percentage);
   if (!Number.isFinite(value)) return { key: "unknown", label: "Not marked", color: "#9baca2" };
   if (value < 50) return { key: "weak", label: "Weak", color: "#d26b45" };
-  if (value < 85) return { key: "developing", label: "Getting there", color: "#b58a3a" };
+  if (value < 85) return { key: "developing", label: "Developing", color: "#b58a3a" };
   return { key: "strong", label: "Strong", color: "#2c8065" };
 }
 

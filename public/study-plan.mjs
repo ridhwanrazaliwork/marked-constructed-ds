@@ -132,10 +132,10 @@ export function buildStudyPlan({
     if (isExamDay) {
       primary = {
         kind: "exam",
-        title: examCount ? "Sit the timed mock exam" : "Build a mock exam",
+        title: examCount ? "Take the timed mock exam" : "Build a mock exam",
         detail: examCount
-          ? "Exam day: close the notes, start the timer and mark it properly."
-          : "Exam day: generate an exam now, sit it under timed conditions and review the mark.",
+          ? "Exam day: take the exam without notes, with the timer running."
+          : "Exam day: generate an exam, take it under timed conditions and review the mark.",
         target: "exams"
       };
     } else if (phase === "BUILD") {
@@ -151,29 +151,29 @@ export function buildStudyPlan({
       primary = weakTopic
         ? {
             kind: "practice",
-            title: `Drill your weak topic: ${weakTopic.topic}`,
-            detail: `You are at ${formatPercentage(weakTopic.percentage)} on this topic. Attempt questions, correct every miss, then try one again.`,
+            title: `Practice: ${weakTopic.topic}`,
+            detail: `Your score on this topic is ${formatPercentage(weakTopic.percentage)}%. Answer questions, correct missed ideas, then try another question.`,
             target: "exams"
           }
         : mixedPool.length
           ? {
               kind: "practice",
               title: `Mixed practice: ${mixedPool[index % mixedPool.length].topic}`,
-              detail: `You are at ${formatPercentage(mixedPool[index % mixedPool.length].percentage)} on this topic. Keep it warm with a mixed question set and correct any slip.`,
+              detail: `Your score on this topic is ${formatPercentage(mixedPool[index % mixedPool.length].percentage)}%. Use a mixed question set and correct any mistakes.`,
               target: "exams"
             }
         : {
             kind: "practice",
             title: "Sit a diagnostic mock",
-            detail: "Generate a short exam to discover which topics need the most work.",
+            detail: "Generate a short exam to see which topics need more work.",
             target: "exams"
           };
     } else {
       primary = weakTopic
         ? {
             kind: "review",
-            title: `Review your misses: ${weakTopic.topic}`,
-            detail: `Re-explain the missed idea without notes, then answer a fresh ${weakTopic.topic} question.`,
+            title: `Review missed questions: ${weakTopic.topic}`,
+            detail: `Explain the missed idea without notes, then answer a new question on ${weakTopic.topic}.`,
             target: "exams"
           }
         : {
@@ -196,20 +196,20 @@ export function buildStudyPlan({
       } else if (cards.length) {
         secondary = {
           kind: "flashcards",
-          title: index === 0 && due > 0 ? `Flashcards: ${due} due today` : "Flashcards: quick recall",
+          title: index === 0 && due > 0 ? `Flashcards: ${due} due today` : "Review flashcards",
           detail:
             index === 0 && due > 0
-              ? "Recall the answer first, flip to check, then rate yourself."
-              : "Open the due queue; if it is clear, use Browse all for a mixed recall.",
+              ? "Answer first, then flip the card to check your answer."
+              : "Open the due cards; if none are due, browse the deck.",
           target: "cards"
         };
       } else {
         secondary = {
           kind: "recall",
-          title: "Close-book recall",
+          title: "Recall from memory",
           detail: section
             ? `Without looking, write what you remember about “${firstSentence(section, 64)}”. Then check the brief.`
-            : "Without looking, write the three biggest ideas you can remember, then check your brief.",
+            : "Without looking, write down three key ideas from the brief, then check them.",
           target: "brief"
         };
       }

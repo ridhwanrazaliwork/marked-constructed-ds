@@ -140,7 +140,7 @@ test("the weak-topic map links topic mastery to brief sections through shared ev
       ["sec_2", "topic_1"]
     ]
   );
-  assert.equal(masteryBand(50).label, "Getting there");
+  assert.equal(masteryBand(50).label, "Developing");
   assert.equal(masteryBand(85).label, "Strong");
   assert.equal(buildLearningMap({ brief: { sections: [] }, topicStats: [] }).status, "no-data");
 

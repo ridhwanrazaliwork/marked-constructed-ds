@@ -249,8 +249,8 @@ function aiModelLabel() {
 function markBand(percentage) {
   if (percentage >= 85) return "Excellent";
   if (percentage >= 70) return "Good";
-  if (percentage >= 50) return "Getting there";
-  return "Needs another pass";
+  if (percentage >= 50) return "Fair";
+  return "Needs work";
 }
 
 async function api(path, options = {}) {
@@ -603,7 +603,7 @@ function renderError(error) {
   appEl.innerHTML = `
     <section class="empty-view shell">
       <p class="kicker">${notFound ? "Nothing here" : "Something went wrong"}</p>
-    <h1>${notFound ? "This topic isn’t on the shelf." : "We couldn’t open that."}</h1>
+    <h1>${notFound ? "Topic not found." : "Could not open this page."}</h1>
       <p class="empty-lead">${esc(error?.message || "Try again in a moment.")}</p>
       <div class="empty-actions">
         <a class="btn btn-primary" href="#/library">Back to library</a>
@@ -616,8 +616,8 @@ function renderNotFound() {
   document.title = "Not found — Marked";
   appEl.innerHTML = `
     <section class="empty-view shell">
-      <p class="kicker">Page not found</p>
-      <h1>That link doesn’t lead anywhere.</h1>
+      <p class="kicker">Not found</p>
+    <h1>Page not found.</h1>
       <p class="empty-lead">Head back to the library and choose a topic.</p>
       <div class="empty-actions"><a class="btn btn-primary" href="#/library">Back to library</a></div>
     </section>
@@ -1087,7 +1087,7 @@ function librarySubjectCardTemplate(subject) {
     <article class="subject-card">
       <div class="subject-card-head">
         <div>
-          <p class="kicker">Subject / group</p>
+          <p class="kicker">Subject</p>
           <h2>${esc(subject.name)}</h2>
         </div>
         <a class="subject-open-arrow" href="#/subject/${encodeURIComponent(subject.id)}" aria-label="Open ${esc(subject.name)}">↗</a>
@@ -1109,20 +1109,20 @@ function renderLibrary() {
         <span class="page-top-meta">${subjects.length} ${plural(subjects.length, "subject")}</span>
       </div>
       <header class="library-head">
-        <p class="kicker">Library · subjects & topics</p>
-        <h1>Everything you’re studying.</h1>
-        <p class="lede">One subject contains its topics, past papers and subject-level mock exams. Open a topic for its brief, flashcards and study plan.</p>
+        <p class="kicker">Library</p>
+        <h1>Your subjects.</h1>
+        <p class="lede">Each subject holds its topics, past papers and mock exams. Open a topic for its brief, flashcards and study plan.</p>
       </header>
       <div class="library-guide">
         <span><b>01</b> Create a subject</span>
-        <span><b>02</b> Add topics & upload notes</span>
-        <span><b>03</b> Brief → cards → exam</span>
+        <span><b>02</b> Add topics and notes</span>
+        <span><b>03</b> Generate brief, flashcards or exams</span>
       </div>
       <details class="subject-create-details" ${subjects.length ? "" : "open"}>
         <summary class="btn btn-outline btn-small">New subject <span aria-hidden="true">＋</span></summary>
         <form id="libraryCreateForm" class="subject-create">
           <label class="field">
-            <span>New subject / group</span>
+            <span>New subject</span>
             <input id="librarySubjectName" type="text" maxlength="80" placeholder="e.g. Machine Learning" required />
           </label>
           <button class="btn btn-primary" type="submit">Create subject <span aria-hidden="true">→</span></button>
@@ -1133,7 +1133,7 @@ function renderLibrary() {
       ${
         subjects.length
           ? `<div class="subject-grid">${subjects.map(librarySubjectCardTemplate).join("")}</div>`
-          : `<div class="library-empty"><p class="kicker">Nothing here yet</p><h3>Create your first subject.</h3><p>A subject holds all the topics you are studying for it.</p></div>`
+          : `<div class="library-empty"><p class="kicker">No subjects yet</p><h3>Create your first subject.</h3><p>Create a subject to group its topics, past papers and exams.</p></div>`
       }
     </section>
   `;
@@ -1195,7 +1195,7 @@ function pastPaperAnalysisTemplate(entry, subject) {
       <div class="paper-report-head">
         <div>
           <p class="kicker">Pattern analysis${entry.model ? ` · ${esc(entry.model)}` : ""}</p>
-          <h3>What the papers reward.</h3>
+          <h3>Pattern summary.</h3>
           <p>${esc(data.overview)}</p>
         </div>
         <span class="visual-count">${entry.coverage?.truncated ? "Partial source" : "All uploaded papers"}</span>
@@ -1250,7 +1250,7 @@ function pastPaperAnswersTemplate(entry, data) {
       <div class="paper-report-head">
         <div>
           <p class="kicker">Worked answers${entry.model ? ` · ${esc(entry.model)}` : ""}</p>
-          <h3>How the questions are answered.</h3>
+          <h3>Worked answers.</h3>
           <p>Restated questions, final answers and the working between them. Open an item to see the full solution and the passage behind it.</p>
         </div>
         <span class="visual-count">${entry.items?.length || 0} worked items</span>
@@ -1289,9 +1289,9 @@ function subjectPapersTemplate(data) {
   return `
     <div class="tab-head">
       <div>
-        <p class="kicker">Past papers · exam pattern</p>
-        <h2>Read the examiner’s habits.</h2>
-        <p class="lede">Upload past-year papers. Marked extracts recurring topics, question formats and traps, writes worked answers, and can bias a fresh mock toward the same pattern.</p>
+        <p class="kicker">Subject material</p>
+        <h2>Past papers</h2>
+        <p class="lede">Upload past papers to find repeated topics, question formats and common traps. Marked can also write worked answers and use the pattern in a new mock exam.</p>
       </div>
     </div>
 
@@ -1318,7 +1318,7 @@ function subjectPapersTemplate(data) {
           ${data.pastPaperAnswers ? pastPaperAnswersTemplate(data.pastPaperAnswers, data) : ""}
           ${data.pastPaperAnalysis ? `<p class="paper-next-link"><a class="btn btn-outline" href="#/subject/${encodeURIComponent(subject.id)}/exams">Build an exam from this pattern <span aria-hidden="true">→</span></a></p>` : ""}
         `
-        : `<div class="plan-empty"><p class="kicker">Past papers</p><h3>No past papers yet.</h3><p>Upload one or more papers above. The analysis will cite the exact page or slide it relies on.</p></div>`
+        : `<div class="plan-empty"><p class="kicker">Past papers</p><h3>No past papers yet.</h3><p>Upload one or more papers above. The analysis cites the page or slide it uses.</p></div>`
     }
   `;
 }
@@ -1353,14 +1353,14 @@ function subjectExamsTemplate(data) {
   const offline = !aiEnabled();
   const hasPattern = Boolean(data.pastPaperAnalysis?.data);
   if (!topics.length) {
-    return `<div class="plan-empty"><p class="kicker">Subject mock exams</p><h3>Add a topic first.</h3><p>A subject exam needs at least one topic with extracted notes. Go back to Overview to add one.</p></div>`;
+    return `<div class="plan-empty"><p class="kicker">Subject mock exams</p><h3>Add a topic first.</h3><p>A subject exam needs at least one topic with notes. Add a topic from the Overview tab.</p></div>`;
   }
   return `
     <div class="tab-head">
       <div>
-        <p class="kicker">Subject mock exams · mixed topics</p>
-        <h2>Examine across the subject.</h2>
-        <p class="lede">Pick any topics in this subject. Marked combines their cited sources into one timed exam and marks it like a topic mock. Past-paper analysis can shape the new paper.</p>
+        <p class="kicker">Subject mock exams</p>
+        <h2>Create a subject mock exam.</h2>
+        <p class="lede">Pick one or more topics. Marked builds one timed exam from their sources. You can also use the past-paper pattern.</p>
       </div>
     </div>
     <form id="subjectExamForm" class="exam-setup subject-exam-setup">
@@ -1404,7 +1404,7 @@ function subjectExamsTemplate(data) {
       ${
         exams.length
           ? exams.map((exam) => subjectExamRowTemplate(subject, exam)).join("")
-          : `<p class="empty-inline">Generate an exam above to see how the topics hold together.</p>`
+          : `<p class="empty-inline">Generated subject exams will appear here.</p>`
       }
     </div>
   `;
@@ -1416,26 +1416,26 @@ function subjectOverviewTemplate(data) {
   let next;
   if (!topics.length) {
     next = {
-      title: "Start with one topic.",
-      copy: "Add the notes for a single topic. You can add more topics to this subject whenever you find new material.",
+      title: "Add a topic to this subject.",
+      copy: "Start with one set of notes. You can add more topics later.",
       action: `<button class="btn btn-primary" type="button" data-add-topic>Add a topic <span aria-hidden="true">→</span></button>`
     };
   } else if (!subject.pastPaperAnalysisReady) {
     next = {
-      title: "Your topics are in. Add the exam’s habits next.",
-      copy: "Upload a past paper for this subject to extract the pattern, or open a topic to generate its brief, flashcards and study plan.",
+      title: "Add past papers or open a topic.",
+      copy: "Upload past papers to see exam patterns. Or open a topic to read its brief, flashcards and study plan.",
       action: `<a class="btn btn-primary" href="#/subject/${encodeURIComponent(subject.id)}/papers">Add past papers <span aria-hidden="true">→</span></a><a class="btn btn-outline" href="#/notebook/${encodeURIComponent(topics[0].id)}/brief">Open a study brief</a>`
     };
   } else if (!subject.examCount) {
     next = {
-      title: "The pattern is ready. Build the first subject exam.",
-      copy: "Pick one or more of these topics and optionally bias the mock toward the past-paper analysis.",
+      title: "Create a subject mock exam.",
+      copy: "Pick one or more topics. You can also use the past-paper pattern.",
       action: `<a class="btn btn-primary" href="#/subject/${encodeURIComponent(subject.id)}/exams">Build a subject exam <span aria-hidden="true">→</span></a><a class="btn btn-outline" href="#/subject/${encodeURIComponent(subject.id)}/papers">Review the pattern</a>`
     };
   } else {
     next = {
-      title: "Keep the loop going.",
-      copy: "Open a topic to study its brief, review flashcards or update its plan. Add fresh notes whenever your material grows; nothing is overwritten.",
+      title: "Choose a topic or subject exam.",
+      copy: "Open a topic to review its brief, flashcards, mistakes and study plan. You can add more files at any time.",
       action: `<a class="btn btn-outline" href="#/subject/${encodeURIComponent(subject.id)}/exams">Subject exams <span aria-hidden="true">→</span></a>`
     };
   }
@@ -1454,13 +1454,13 @@ function subjectOverviewTemplate(data) {
       <span class="${subject.examCount ? "is-done" : ""}"><b>03</b> Subject exam</span>
     </div>
     <div class="subhead-row subject-topics-heading">
-      <div><p class="kicker">Topics</p><h2>Study one topic at a time.</h2></div>
+      <div><p class="kicker">Topics</p><h2>Your topics</h2></div>
       ${topics.length ? `<button class="btn btn-outline btn-small" type="button" data-add-topic>Add a topic</button>` : ""}
     </div>
     ${
       topics.length
           ? `<div class="library-grid subject-topic-grid">${topics.map((topic) => notebookCardTemplate(topic, { hideSubject: true })).join("")}</div>`
-        : `<div class="plan-empty"><p class="kicker">No topics yet</p><h3>Add your first set of notes.</h3><p>Upload one or more files. You can append more notes to the same topic later.</p></div>`
+        : `<div class="plan-empty"><p class="kicker">No topics yet</p><h3>Add your first set of notes.</h3><p>Upload one or more files. You can add more files to this topic later.</p></div>`
     }
   `;
 }
@@ -1503,7 +1503,7 @@ function renderSubject(data, tab = "overview") {
         <span class="page-top-meta">Subject · ${subject.topicCount} ${plural(subject.topicCount, "topic")}</span>
       </div>
       <header class="subject-head">
-        <p class="kicker">Subject / group</p>
+        <p class="kicker">Subject</p>
         <h1>${esc(subject.name)}</h1>
         <p class="notebook-meta">${subject.topicCount} ${plural(subject.topicCount, "topic")} · ${subject.pastPaperCount} ${plural(subject.pastPaperCount, "past paper")} · ${subject.examCount} ${plural(subject.examCount, "subject exam")}</p>
       </header>
@@ -1695,9 +1695,9 @@ function sourcesTabTemplate(data) {
   return `
     <div class="tab-head">
       <div>
-        <p class="kicker">Step 1 · Source map</p>
-        <h2>What Marked extracted</h2>
-        <p class="lede">Every later answer points back to one of these passages. Open any row to read the text that was extracted.</p>
+        <p class="kicker">Sources</p>
+        <h2>Topic sources</h2>
+        <p class="lede">These are the passages Marked uses for citations. Open a row to read the extracted text.</p>
       </div>
       <a class="btn btn-outline" href="#/notebook/${encodeURIComponent(data.notebook.id)}/brief">Study brief <span aria-hidden="true">→</span></a>
     </div>
@@ -1714,7 +1714,7 @@ function sourcesTabTemplate(data) {
     ${
       !data.brief
         ? `<div class="next-card">
-            <div><span class="kicker">Next</span><h3>Turn these sources into something you can study from.</h3><p>A concise brief with the key ideas, formulas and citations.</p></div>
+            <div><span class="kicker">Next</span><h3>Generate a study brief.</h3><p>A short brief with key ideas, formulas, definitions and citations.</p></div>
             <a class="btn btn-primary" href="#/notebook/${encodeURIComponent(data.notebook.id)}/brief">Open study brief <span aria-hidden="true">→</span></a>
           </div>`
         : ""
@@ -2772,8 +2772,8 @@ function bayesLabTemplate(data) {
     <section class="bayes-lab" data-bayes-lab aria-labelledby="bayesLabHeading">
       <header class="bayes-lab-head">
         <div>
-          <p class="kicker">Explore · live model</p>
-          <h3 id="bayesLabHeading">What happens when a disease becomes <em>more common?</em></h3>
+          <p class="kicker">Live model</p>
+          <h3 id="bayesLabHeading">Prevalence and <em>positive predictive value</em></h3>
           <p>Use the three sliders to change the screening example. The 1,000-person counts and positive predictive value update instantly. No model call, no hidden step.</p>
         </div>
         <span class="visual-count">1,000-person model</span>
@@ -2830,7 +2830,7 @@ ${brief.coverage?.truncated ? `<p class="inline-note">This topic was longer than
       ${
         brief.keyTerms?.length
           ? `<section class="key-terms-section">
-              <p class="kicker">Terms worth keeping</p>
+              <p class="kicker">Key terms</p>
               <dl class="key-terms">
                 ${brief.keyTerms
                   .map(
@@ -2860,7 +2860,7 @@ function aiOffMessage() {
 function briefBranchTemplate(data) {
   return `
     <div class="brief-branch">
-      <div><p class="kicker">You’ve read the brief — what next?</p><h3>Use it before you reread it.</h3></div>
+      <div><p class="kicker">Next</p><h3>Choose a next step.</h3></div>
       <div class="brief-branch-actions">
         <a class="btn btn-primary" href="#/notebook/${encodeURIComponent(data.notebook.id)}/flashcards">Review flashcards <span aria-hidden="true">→</span></a>
         <a class="btn btn-outline" href="#/notebook/${encodeURIComponent(data.notebook.id)}/exams">Sit a mock exam <span aria-hidden="true">→</span></a>
@@ -2879,11 +2879,11 @@ function briefTabTemplate(data) {
   return `
     <div class="generate-panel">
       <div class="generate-icon" aria-hidden="true">✦</div>
-      <p class="kicker">Step 2 · Study brief</p>
-      <h2>First, make the material clear.</h2>
+      <p class="kicker">Study brief</p>
+      <h2>Generate a study brief.</h2>
       <p class="generate-copy">
-        Marked will read the extracted passages and build a concise study brief:
-        the key ideas, useful formulas, definitions and a source reference for every section.
+        Marked will build a brief from this topic's sources: key ideas, formulas,
+        definitions and a source reference for each section.
       </p>
       <button class="btn btn-primary btn-large" type="button" data-action="generate-brief" data-label="Generate study brief" ${offline ? "disabled" : ""}>
         Generate study brief <span aria-hidden="true">→</span>
@@ -2898,9 +2898,9 @@ function examSetupTemplate(data) {
   return `
     <div class="exam-setup" aria-labelledby="newExamTitle">
       <div class="exam-setup-copy">
-        <p class="kicker">Step 3 · New mock exam</p>
-        <h3 id="newExamTitle">Build a fresh exam</h3>
-        <p>New questions each time, built only from this notebook. Multiple-choice and calculation answers are marked automatically; written answers are marked against a rubric.</p>
+        <p class="kicker">New mock exam</p>
+        <h3 id="newExamTitle">Generate a mock exam</h3>
+        <p>New questions are generated from this topic's sources. Multiple-choice and calculation answers are marked automatically; written answers are marked against a rubric.</p>
       </div>
       <form id="createExamForm" class="exam-setup-form">
         <label class="field">
@@ -2955,19 +2955,19 @@ function examsTabTemplate(data) {
   return `
     <div class="tab-head">
       <div>
-        <p class="kicker">Step 3 · Mock exams</p>
-        <h2>Sit a real exam.</h2>
-        <p class="lede">Start with an empty answer sheet. The marking — and the explanations — come after you submit.</p>
+        <p class="kicker">Practice</p>
+        <h2>Mock exams</h2>
+        <p class="lede">Choose a question count and time limit. Answer without notes; marking and explanations come after you submit.</p>
       </div>
     </div>
     ${stale ? `<div class="notice notice-info">New files were appended to this topic after these exams were generated. Regenerate a fresh exam to include them.</div>` : ""}
     ${examSetupTemplate(data)}
     <div class="exam-history">
-      <div class="subhead-row"><h3>${exams.length ? "Exam history" : "No exams yet"}</h3>${data.notebook.isDemo ? `<span class="sample-note">Sample notebook · ready to try</span>` : ""}</div>
+      <div class="subhead-row"><h3>${exams.length ? "Exam history" : "No exams yet"}</h3>${data.notebook.isDemo ? `<span class="sample-note">Sample topic · ready to try</span>` : ""}</div>
       ${
         exams.length
           ? exams.map((exam) => examRowTemplate(data, exam)).join("")
-          : `<p class="empty-inline">Once an exam is generated, it appears here. The sample topic already includes one so you can try the full flow offline.</p>`
+          : `<p class="empty-inline">Generated exams will appear here. The sample topic includes one you can try offline.</p>`
       }
     </div>
   `;
@@ -3102,9 +3102,9 @@ function learningMapTemplate(data) {
     <section class="learning-map" aria-labelledby="learningMapHeading">
       <div class="learning-map-head">
         <div>
-          <p class="kicker">Weak-topic map · evidence links</p>
-          <h3 id="learningMapHeading">What to fix, and where it comes from.</h3>
-          <p>Right-hand nodes are your marked exam topics, coloured by mastery. A line goes to a brief section that shares a cited source chunk with that topic — a route back to the reading.</p>
+          <p class="kicker">Weak-topic map</p>
+          <h3 id="learningMapHeading">Weak topics and linked brief sections.</h3>
+          <p>Exam topics are coloured by score. Lines connect each topic to brief sections that cite the same source.</p>
         </div>
         <span class="visual-count">${graph.topics.length} topics · ${graph.sections.length} sections</span>
       </div>
@@ -3135,7 +3135,7 @@ function mistakeItemTemplate(item) {
             <div class="mistake-box mistake-right"><span class="kicker">Correct answer</span>${richParagraphs(item.correctAnswer)}</div>
           </div>
           ${item.feedback ? `<div class="mistake-note"><span class="kicker">Marker feedback</span>${richParagraphs(item.feedback)}</div>` : ""}
-          ${item.explanation ? `<div class="mistake-note"><span class="kicker">Why</span>${richParagraphs(item.explanation)}</div>` : ""}
+          ${item.explanation ? `<div class="mistake-note"><span class="kicker">Explanation</span>${richParagraphs(item.explanation)}</div>` : ""}
           <div class="mistake-foot">
             <span class="mistake-meta">${esc(item.examTitle || "Mock exam")}${item.explanation ? "" : ""}</span>
             <span class="citations">${citationChips(item.sourceIds)}</span>
@@ -3158,15 +3158,15 @@ function mistakesTabTemplate(data) {
   return `
     <div class="tab-head">
       <div>
-        <p class="kicker">Mistakes · revision notes</p>
-        <h2>Turn wrong answers into marks.</h2>
-        <p class="lede">Every question you lost marks on in a mock exam is saved here automatically — your answer, the correct answer, the marker feedback and the source. Redo it without looking, then mark it fixed.</p>
+        <p class="kicker">Mistakes</p>
+        <h2>Mistake notes</h2>
+        <p class="lede">Questions you lost marks on are saved with your answer, the correct answer, feedback and sources. Try again, then mark the note fixed.</p>
       </div>
     </div>
     ${
       mistakes.length
         ? `<div class="mistake-summary">
-            <div><span class="kicker">To fix</span><strong>${stats.open}</strong></div>
+            <div><span class="kicker">Open</span><strong>${stats.open}</strong></div>
             <div><span class="kicker">Fixed</span><strong>${stats.resolved}</strong></div>
             <button class="btn btn-outline btn-small" type="button" data-mistake-cards ${stats.open ? "" : "disabled"}>Make flashcards from mistakes</button>
           </div>`
@@ -3177,16 +3177,16 @@ function mistakesTabTemplate(data) {
         ? `<div class="plan-empty">
             <p class="kicker">Mistake notes</p>
             <h3>No mistakes yet.</h3>
-            <p>Sit a mock exam. Any question you lose marks on lands here automatically with the correct answer and the reason.</p>
-            <a class="btn btn-primary" href="#/notebook/${encodeURIComponent(data.notebook.id)}/exams">Sit a mock exam <span aria-hidden="true">→</span></a>
+            <p>Questions you miss in a mock exam will appear here with the correct answer and feedback. Take a mock exam first.</p>
+            <a class="btn btn-primary" href="#/notebook/${encodeURIComponent(data.notebook.id)}/exams">Take a mock exam <span aria-hidden="true">→</span></a>
           </div>`
         : `${
             open.length
-              ? `<section class="mistake-group"><div class="subhead-row"><h3>To fix</h3><span>${open.length} open</span></div><ul class="mistake-list">${open.map(mistakeItemTemplate).join("")}</ul></section>`
+              ? `<section class="mistake-group"><div class="subhead-row"><h3>Open mistakes</h3><span>${open.length} open</span></div><ul class="mistake-list">${open.map(mistakeItemTemplate).join("")}</ul></section>`
               : ""
           }${
             fixed.length
-              ? `<section class="mistake-group"><div class="subhead-row"><h3>Fixed</h3><span>${fixed.length} cleared</span></div><ul class="mistake-list">${fixed.map(mistakeItemTemplate).join("")}</ul></section>`
+              ? `<section class="mistake-group"><div class="subhead-row"><h3>Fixed mistakes</h3><span>${fixed.length} marked fixed</span></div><ul class="mistake-list">${fixed.map(mistakeItemTemplate).join("")}</ul></section>`
               : ""
           }`
     }
@@ -3210,16 +3210,16 @@ function studyPlanTabTemplate(data) {
   return `
     <div class="tab-head">
       <div>
-        <p class="kicker">Study calendar · deterministic plan</p>
-        <h2>A plan you can follow.</h2>
-        <p class="lede">Built from your exam date, the time you actually have, the brief, your marked topics and the cards due today. It updates when you change the inputs.</p>
+        <p class="kicker">Planning</p>
+        <h2>Study plan</h2>
+        <p class="lede">Your schedule uses the exam date, daily minutes, brief sections, marked topics, due cards and open mistakes. It updates when you change the inputs.</p>
       </div>
     </div>
 
     <form id="studyPlanForm" class="plan-setup">
       <div class="plan-setup-copy">
         <p class="kicker">Plan inputs</p>
-        <p>No model call. Change these two values and the calendar is rebuilt immediately.</p>
+        <p>Change the exam date or daily minutes to rebuild the plan. No AI call is used.</p>
       </div>
       <div class="plan-setup-fields">
         <label class="field">
@@ -3230,7 +3230,7 @@ function studyPlanTabTemplate(data) {
           <span>Minutes per day</span>
           <input id="planDailyMinutes" type="number" min="5" max="600" step="5" value="${esc(notebook.dailyMinutes || 30)}" required />
         </label>
-        <button class="btn btn-primary" type="submit">${hasPlan ? "Update plan" : "Build my plan"} <span aria-hidden="true">→</span></button>
+        <button class="btn btn-primary" type="submit">${hasPlan ? "Update plan" : "Build plan"} <span aria-hidden="true">→</span></button>
       </div>
     </form>
 
@@ -3239,7 +3239,7 @@ function studyPlanTabTemplate(data) {
         ? `<div class="plan-empty">
             <p class="kicker">Your calendar</p>
             <h3>${plan.status === "past-exam" ? "That date has passed." : "Set an exam date and a daily budget."}</h3>
-            <p>${esc(plan.message || "Marked will turn those two inputs into a day-by-day study plan.")}</p>
+            <p>${esc(plan.message || "Enter an exam date and daily study time to build a plan.")}</p>
           </div>`
         : `
           <div class="plan-summary" aria-label="Study plan summary">
@@ -3256,15 +3256,15 @@ function studyPlanTabTemplate(data) {
             <div>
               <span class="kicker">Next focus</span>
               <strong>${esc(plan.focus || "Build your first mock")}</strong>
-              <small>${plan.targetType === "weak topic" ? "Lowest marked topic first" : plan.targetType === "brief section" ? "First brief section" : plan.targetType === "strong topic" ? "Mixed practice across marked topics" : "Take a short mock to find gaps"}</small>
+              <small>${plan.targetType === "weak topic" ? "Lowest marked topic first" : plan.targetType === "brief section" ? "First brief section" : plan.targetType === "strong topic" ? "Mixed practice across marked topics" : "Take a short mock to check topics"}</small>
             </div>
           </div>
           ${learningMap}
-          ${plan.coversAllDays ? "" : `<p class="inline-note">Showing the next ${plan.shownDays} days. The exam is ${plan.examInDays} days away — come back any day for the next stretch.</p>`}
+          ${plan.coversAllDays ? "" : `<p class="inline-note">Showing the next ${plan.shownDays} days. The exam is ${plan.examInDays} days away.</p>`}
           <div class="plan-grid" aria-label="Day by day study plan">
             ${plan.days.map((day) => planDayTemplate(notebook.id, day)).join("")}
           </div>
-          <p class="plan-footnote">Revision is evidence-led: marked topics shape the practice blocks; flashcards are scheduled separately. ${plan.openMistakes ? `${plan.openMistakes} missed question${plan.openMistakes === 1 ? "" : "s"} are waiting in Mistakes. ` : ""}${plan.flashcardCount ? `${plan.flashcardCount} cards in this notebook.` : "Generate a flashcard deck to add quick recall sessions."}</p>
+          <p class="plan-footnote">Practice blocks use your marked topic scores and open mistakes. Flashcards have their own schedule. ${plan.openMistakes ? `${plan.openMistakes} still-open question${plan.openMistakes === 1 ? "" : "s"} in Mistakes. ` : ""}${plan.flashcardCount ? `${plan.flashcardCount} cards in this topic.` : "Generate a flashcard deck to add review sessions."}</p>
         `
     }
     ${hasPlan ? "" : learningMap}
@@ -3303,7 +3303,7 @@ function flashcardReviewTemplate(card) {
         <button class="btn btn-outline" type="button" data-flash-result="again">Again <span>· in 10 min</span></button>
         <button class="btn btn-primary" type="button" data-flash-result="got">Got it <span>· in ${interval} ${plural(interval, "day")}</span></button>
       </div>
-      <p class="flash-review-note">Recall first. Then mark yourself honestly: “Again” returns in 10 minutes; “Got it” moves to the next interval.</p>
+      <p class="flash-review-note">Choose Again to see this card in 10 minutes, or Got it to move to the next interval.</p>
     </article>
   `;
 }
@@ -3316,9 +3316,9 @@ function flashcardsTabTemplate(data) {
   const header = `
     <div class="tab-head">
       <div>
-        <p class="kicker">Flashcards · retrieval practice</p>
-        <h2>Recall before you reread.</h2>
-        <p class="lede">Short, source-grounded cards. Each answer carries its citation and your review state stays in this notebook.</p>
+        <p class="kicker">Practice</p>
+        <h2>Flashcards</h2>
+        <p class="lede">Review short cards built from this topic's sources. Each answer shows where it came from, and your review schedule stays with this topic.</p>
       </div>
     </div>
     ${stale ? `<div class="notice notice-info">New files were appended after these cards were generated. Regenerate the deck to include them.</div>` : ""}
@@ -3327,9 +3327,9 @@ function flashcardsTabTemplate(data) {
     return `${header}
       <div class="generate-panel flash-generate-panel">
         <div class="generate-icon" aria-hidden="true">↻</div>
-        <p class="kicker">Step 2 · Build your deck</p>
-        <h2>Make the ideas stick.</h2>
-        <p class="generate-copy">Marked will write a compact deck from these notes. Cards can include a hint, a topic and the passage behind every answer.</p>
+        <p class="kicker">Flashcards</p>
+        <h2>Generate a flashcard deck.</h2>
+        <p class="generate-copy">Marked will create 6–16 cards from this topic's sources. Cards can include a hint, a topic and a citation for every answer.</p>
         <button class="btn btn-primary btn-large" type="button" data-action="generate-flashcards" data-label="Generate flashcards" ${offline ? "disabled" : ""}>
           Generate flashcards <span aria-hidden="true">→</span>
         </button>
@@ -3351,8 +3351,8 @@ function flashcardsTabTemplate(data) {
     <div class="flash-toolbar">
       <div class="flash-stats">
         <div><span class="kicker">Deck</span><strong>${cards.length}</strong><small>cards</small></div>
-        <div><span class="kicker">Due now</span><strong>${due.length}</strong><small>${due.length ? "ready to recall" : "nothing due"}</small></div>
-        <div><span class="kicker">Next due</span><strong class="flash-next-due">${nextDue ? esc(formatDateTime(nextDue.dueAt)) : "—"}</strong><small>${due.length ? "after this queue" : "come back later"}</small></div>
+        <div><span class="kicker">Due now</span><strong>${due.length}</strong><small>${due.length ? "due now" : "nothing due"}</small></div>
+        <div><span class="kicker">Next due</span><strong class="flash-next-due">${nextDue ? esc(formatDateTime(nextDue.dueAt)) : "—"}</strong><small>${due.length ? "after due cards" : "not yet due"}</small></div>
       </div>
       <button class="btn btn-outline btn-small" type="button" data-action="generate-flashcards" data-label="Generate flashcards" ${offline ? "disabled" : ""}>Generate new deck</button>
     </div>
@@ -3361,8 +3361,8 @@ function flashcardsTabTemplate(data) {
       due.length
         ? flashcardReviewTemplate(due[0])
         : `<div class="flash-done">
-            <p class="kicker">Caught up</p>
-            <h3>Nothing is due right now.</h3>
+        <p class="kicker">Due now</p>
+        <h3>No cards are due.</h3>
             <p>${nextDue ? `The next card is due ${esc(formatDateTime(nextDue.dueAt))}.` : "Review your deck below, or generate a fresh one."}</p>
           </div>`
     }
@@ -3384,7 +3384,7 @@ function flashcardsTabTemplate(data) {
           .join("")}
       </ol>
     </details>
-    <p class="plan-footnote">Review state is stored locally: Again returns a card in 10 minutes; Got it uses a 1-day → 3-day → longer schedule. A new deck resets the schedule.</p>
+    <p class="plan-footnote">Review state stays with this topic: Again returns a card in 10 minutes; Got it uses a 1-day, 3-day, then longer interval. Generating a new deck resets the schedule.</p>
   `;
 }
 
@@ -4433,7 +4433,7 @@ function renderResult(data) {
         <div><span>Questions</span><strong>${data.questions.length}</strong></div>
       </div>
       <section class="result-topics" aria-labelledby="topicsHeading">
-        <div class="subhead-row"><h2 id="topicsHeading">Where the marks went</h2><span>weakest topics first</span></div>
+        <div class="subhead-row"><h2 id="topicsHeading">Topics</h2><span>lowest scores first</span></div>
         <div class="topic-grid">
           ${topicRows
             .map(([name, row]) => {
@@ -4444,7 +4444,7 @@ function renderResult(data) {
         </div>
       </section>
       <section class="result-questions" aria-labelledby="reviewHeading">
-        <div class="subhead-row"><div><p class="kicker">Your answers</p><h2 id="reviewHeading">Every question, marked.</h2></div><span>Open a question for the explanation and source.</span></div>
+        <div class="subhead-row"><div><p class="kicker">Your answers</p><h2 id="reviewHeading">Question review</h2></div><span>Open a question to see feedback and sources.</span></div>
         <div class="result-question-list">${data.questions.map(resultQuestionTemplate).join("")}</div>
       </section>
       <footer class="result-actions">
