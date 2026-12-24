@@ -16,7 +16,7 @@ We used [Terminal Industries](https://terminal-industries.com/) (Awwwards SOTD/S
 
 - Work in a real **Subject → Topic → sources** hierarchy. Each subject is one container; it can hold several topic notebooks, past papers and subject-level mock exams. Existing notebooks were auto-attached to containers by their old `subject` value (Probability and Machine learning); no notebook content was deleted.
 - Browse everything in a dedicated **Library** page (`#/library`) with subject cards, topic links, progress counts and a new-subject form. The home page is now the guided start, not a duplicate notebook list.
-- Create a topic from up to five PDF, PPTX, DOCX, TXT or Markdown files (15 MB each). **Append more files later** to an existing topic: append adds sources without replacing files, brief or exams. Files are deduped by SHA-256 content hash (a renamed copy is still caught), and stale briefs/flashcards/exams stay visible with a regenerate warning.
+- Create a topic from up to five PDF, PPTX, DOCX, PNG/JPG/WEBP image, TXT or Markdown files (15 MB each). Scanned PDFs and photos are OCR'd page by page with the Azure vision model (`gpt-5.4-mini`). **Append more files later** to an existing topic: append adds sources without replacing files, brief or exams. Files are deduped by SHA-256 content hash (a renamed copy is still caught), and stale briefs/flashcards/exams stay visible with a regenerate warning.
 - Upload **past papers at subject level**, separate from topic notes. Marked validates and dedupes them, extracts a cited pattern report (focus topics, question formats, recurring traps, recommended actions), writes worked answers per question, and can shape a fresh subject mock exam to the pattern.
 - Build a **subject-level exam** by picking one or more topics. Marked combines their cited sources, keeps per-question origin citations/page previews, marks the attempt and lets you retake with fresh questions. The subject exam history shows marks and opens the same detailed result review.
 - Follow a clearer flow: create/choose subject → add a topic → set the plan when ready → generate a brief → choose flashcards, mock exam or study plan. The brief has a “what next?” branch panel; the subject overview shows a next action and topic/past-paper/exam progression. Nothing is locked.
@@ -102,7 +102,7 @@ To start over, delete `marked/data/notebooks/` and restart; the sample notebook 
 
 ## The flow
 
-1. **Upload.** Drag in or browse for notes. A small upload form accepts an optional title and subject. Files are parsed server-side with `pdf-parse`/`pdfjs-dist`, `mammoth`, `JSZip` and a UTF-8 text decoder.
+1. **Upload.** Drag in or browse for notes. A small upload form accepts an optional title and subject. Files are parsed server-side with `pdf-parse`/`pdfjs-dist`, `mammoth`, `JSZip` and a UTF-8 text decoder. A PDF with no text layer (or an uploaded image) is rendered to a PNG and transcribed by the vision model into Markdown, with maths kept as LaTeX; OCR needs the Azure AI connection and is capped at `MARKED_OCR_MAX_PAGES` pages per file (default 30).
 2. **Check the source map.** The Sources tab shows what was extracted. File units and every source locator are visible.
 3. **Generate the study brief.** A first model call receives the extracted excerpts with stable source IDs (`s1`, `s2`, …) and writes the cited overview, sections and key terms. A second stage is the **LangGraph visual router**: it picks the best renderer for the material, asks the model for that type's JSON spec, validates it, sends the exact validation error back for repair, and falls back to another renderer if the chosen one keeps failing. It can choose:
    - **flow** — 3–5 ordered steps for a process, cycle or causal chain;
@@ -121,6 +121,10 @@ To start over, delete `marked/data/notebooks/` and restart; the sample notebook 
 5. **Sit the exam.** Only the prompt, type, topic, marks and (for multiple choice) options are sent to the browser before submission. The answer key, model answers, rubric and explanation stay on the server. The countdown auto-submits at zero. Answers and the deadline are saved in `localStorage` as a draft; resuming the page restores the current question and timer.
 6. **Get marked.** Objective answers are graded by fixed rules. Written answers are sent individually to the model with the question, model answer, rubric and cited excerpts, and must return an integer within the available marks plus concise feedback. The attempt is stored only after all answers are marked.
 7. **Review and retake.** The result page groups performance by topic and opens questions that lost marks. Each question shows a short **In short** explanation, followed by a compact source card with the file name and page/slide locator. **View page** renders the original PDF page; the noisy raw extraction is hidden behind a disclosure and is not shown inline. A fresh retake reuses the same notebook and count/duration but asks the generator for new prompts. Two attempts on the same generated exam are rejected.
+
+### Mistake notes
+
+Marking a topic mock exam now saves every question where marks were lost into the notebook's **Mistakes** tab (`notebook.mistakes`, built by `lib/mistakes.mjs`). Each entry keeps the topic, question, your answer, the correct answer, marker feedback, explanation, marks and source citations. Mistakes can be marked fixed/reopened or deleted, turned into revision flashcards (appended to the existing deck without resetting its schedule), and the study plan adds a "Fix N missed questions" block while any are open. `POST /api/notebooks/:id/mistakes/flashcards`, `POST /api/notebooks/:id/mistakes/:mistakeId/resolve` (`{resolved}`), `DELETE /api/notebooks/:id/mistakes/:mistakeId`.
 
 ### Subjects, append and past papers
 
@@ -207,7 +211,7 @@ This is the part that makes Marked more than a quiz generator:
 - The model's content is treated as untrusted rendering: all user/model text is escaped; formulas are rendered through local KaTeX with trust disabled; the source dialog is read-only.
 - Written answers are treated as untrusted content to mark. The grading prompt explicitly tells the marker to ignore instructions inside a learner response.
 - Very long notebooks are sampled to fit the context window. The brief/exam records a `coverage` object, and the interface warns when this happens; citations still point to real original passages.
-- PDF page previews are rendered locally from the original PDF with `pdf-parse`/pdf.js. The page image is the primary evidence view; OCR/text extraction is a fallback only. If a PDF was uploaded before previews existed, the source card says “View passage” rather than “View page”; re-upload that PDF to enable original-page previews.
+- PDF page previews are rendered locally from the original PDF with `pdf-parse`/pdf.js. The page image is the primary evidence view; the text layer is used for extraction, and OCR (vision model) fills pages with no text layer. If a PDF was uploaded before previews existed, the source card says “View passage” rather than “View page”; re-upload that PDF to enable original-page previews.
 
 The prompt/validation layer is not a proof of factual correctness. It is a check that every claim has a traceable source and the output has the required shape. A human can open the cited passage and check the marking.
 
@@ -219,7 +223,9 @@ No build step and no web framework: a Node HTTP server and plain browser modules
 marked/
 ├─ server.mjs              HTTP server, routes, upload handling, orchestration
 ├─ lib/
-│  ├─ extraction.mjs       PDF / PPTX / DOCX / text extraction and locators
+│  ├─ extraction.mjs       PDF / PPTX / DOCX / image / text extraction and locators
+│  ├─ ocr.mjs              scanned-page OCR via the vision model (gpt-5.4-mini)
+│  ├─ mistakes.mjs         mistake notes from marked mocks + mistake flashcards
 │  ├─ multipart.mjs        streaming upload parser (busboy)
 │  ├─ store.mjs            local notebook store, seed loading, summaries
 │  ├─ subject-store.mjs    subject containers, past papers, subject exams store
@@ -321,6 +327,7 @@ Manual/integration checks against the running app:
 - Subject migration QA: existing notebooks auto-attached as **Probability** (1 topic) and **Machine learning** (3 topics: Machine learning, Data preprocessing, SVM); source counts and existing briefs/exams/cards were unchanged. The dedicated library, subject overview, past-paper and subject-exam tabs rendered in Chrome without console errors at 1440 px.
 - Append QA on an isolated subject/topic: the same file uploaded twice was skipped by SHA-256; a renamed copy was also skipped; one new file appended (source revision 1 → 2). Through the UI, a later append moved the revision to 3 and the existing brief still displayed with a clear “built from earlier sources” warning. The QA subject and topic were then removed and `data/subjects.json` restored to the pre-QA state.
 - Past-paper QA on the isolated subject: one paper uploaded; a renamed duplicate was skipped. Live analysis returned 6 cited priority topics, 6 question formats and 5 recurring patterns in about 6 s; worked answers returned 8 items. A pattern-guided 5-question subject exam generated in about 6 s (2 MCQ + 1 numeric + 2 short, 10 marks), completed through the browser, marked 4/10, and showed 5 reviewed questions with 6 cited source references and no console errors. The subject exam form successfully generated a second pattern-guided exam (Subject mock exam 02) as well.
+- Scanned-page OCR QA: a 1-page image-only PDF fixture and a PNG photo of text were transcribed through the vision model in roughly 2–3 s each (`p. 1` / `image 1` locators, maths kept as LaTeX); `ocrPages` reported 1 and a text PDF made zero OCR calls. With the AI connection disabled the scanned PDF returns a clear `NO_TEXT_FOUND` message saying OCR needs the connection. The unit suite mocks the vision call so it runs offline.
 - Without credentials: health shows `enabled:false`, the header says Preview mode, generation is disabled in the UI, API generation returns 503, and the sample exam remains startable.
 
 This is a functional prototype evaluation, not a learning-outcome study. No claims are made about retention gains.
@@ -329,7 +336,7 @@ This is a functional prototype evaluation, not a learning-outcome study. No clai
 
 These were considered in [the plan](../DIRECTION_PLAN.md) and left out of the approved first build:
 
-- OCR for scanned PDFs or photographed notes (text-based PDFs, PPTX, DOCX and text only);
+- OCR for image-only PPTX slides (scanned PDFs and PNG/JPG/WEBP images are OCR'd; for image-only slides, export them as images or a PDF);
 - a general interactive-lesson generator or drag-to-match questions. The single Bayes lab is deterministic and purpose-built; the study calendar is deterministic rather than an adaptive AI coach, and does not sync to an external calendar or send reminders;
 - a full prerequisite ontology or generative knowledge graph. The learning map is an evidence-linked weak-topic slice, not autogenerated prerequisite claims;
 - AI-generated bitmap illustrations or arbitrary generated SVG/HTML/JS. Visual notes are limited to validated flow, compare, plot and scene3d specs; 3D uses fixed preset scene builders, not model-written Three.js code;

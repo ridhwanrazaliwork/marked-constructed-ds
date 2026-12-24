@@ -10,6 +10,13 @@ import { extractFile, ExtractionError, MAX_FILE_BYTES, ACCEPTED_EXTENSIONS } fro
 import { parseMultipart, UploadError } from "./lib/multipart.mjs";
 import { markExam, examTotalMarks } from "./lib/grading.mjs";
 import { createFlashcardDeck, flashcardStats, reviewFlashcard } from "./lib/flashcards.mjs";
+import {
+  appendMistakeCards,
+  buildMistakeEntries,
+  mergeMistakes,
+  mistakeCards,
+  mistakeStats
+} from "./lib/mistakes.mjs";
 import { SubjectStore } from "./lib/subject-store.mjs";
 import {
   getAiConfig,
@@ -293,6 +300,8 @@ function notebookView(notebook) {
     brief: notebook.brief || null,
     exams: (notebook.exams || []).map(examSummary),
     flashcards: notebook.flashcards || null,
+    mistakes: notebook.mistakes || [],
+    mistakeStats: mistakeStats(notebook.mistakes),
     topicStats: topicPerformance(notebook)
   };
 }
@@ -1193,13 +1202,19 @@ async function handleGradeExam(req, res, id, examId) {
   exam.attempts.push(attempt);
   exam.status = "completed";
   exam.completedAt = attempt.submittedAt;
+  const newMistakes = buildMistakeEntries(exam, attempt);
+  notebook.mistakes = mergeMistakes(notebook.mistakes, newMistakes);
   await store.saveNotebook(notebook);
-  sendJson(res, 200, { attemptId: attempt.id, attempt: {
-    id: attempt.id,
-    marksEarned: attempt.marksEarned,
-    totalMarks: attempt.totalMarks,
-    percentage: attempt.percentage
-  } });
+  sendJson(res, 200, {
+    attemptId: attempt.id,
+    attempt: {
+      id: attempt.id,
+      marksEarned: attempt.marksEarned,
+      totalMarks: attempt.totalMarks,
+      percentage: attempt.percentage
+    },
+    mistakesAdded: newMistakes.length
+  });
 }
 
 function resultPayload(notebook, exam, attempt) {
@@ -1241,6 +1256,73 @@ function resultPayload(notebook, exam, attempt) {
     }),
     sources: sourcesForView(notebook)
   };
+}
+
+async function handleResolveMistake(req, res, id, mistakeId) {
+  const notebook = await getNotebookOrThrow(id);
+  const list = Array.isArray(notebook.mistakes) ? notebook.mistakes : [];
+  const entry = list.find((item) => item.id === mistakeId);
+  if (!entry) {
+    const error = new Error("Mistake not found.");
+    error.status = 404;
+    throw error;
+  }
+  const body = await requireJson(req);
+  if (typeof body.resolved !== "boolean") {
+    const error = new Error("Send { resolved: true } or { resolved: false }.");
+    error.status = 400;
+    throw error;
+  }
+  entry.resolvedAt = body.resolved ? new Date().toISOString() : null;
+  await store.saveNotebook(notebook);
+  sendJson(res, 200, {
+    mistake: entry,
+    mistakes: notebook.mistakes,
+    mistakeStats: mistakeStats(notebook.mistakes)
+  });
+}
+
+async function handleDeleteMistake(req, res, id, mistakeId) {
+  const notebook = await getNotebookOrThrow(id);
+  const list = Array.isArray(notebook.mistakes) ? notebook.mistakes : [];
+  const next = list.filter((item) => item.id !== mistakeId);
+  if (next.length === list.length) {
+    const error = new Error("Mistake not found.");
+    error.status = 404;
+    throw error;
+  }
+  notebook.mistakes = next;
+  await store.saveNotebook(notebook);
+  sendJson(res, 200, {
+    mistakes: notebook.mistakes,
+    mistakeStats: mistakeStats(notebook.mistakes)
+  });
+}
+
+async function handleMistakeFlashcards(req, res, id) {
+  const notebook = await getNotebookOrThrow(id);
+  const validSourceIds = (notebook.sources || []).map((source) => source.id);
+  const cards = mistakeCards(notebook.mistakes, { validSourceIds });
+  if (!cards.length) {
+    const error = new Error("There are no open mistakes to turn into flashcards.");
+    error.status = 400;
+    throw error;
+  }
+  const { deck, added } = appendMistakeCards(notebook.flashcards, cards, new Date());
+  if (!added) {
+    const error = new Error("Every open mistake is already in your flashcard deck.");
+    error.status = 409;
+    throw error;
+  }
+  notebook.flashcards = deck;
+  notebook.flashcards.sourceRevision = notebook.sourceRevision || 1;
+  await store.saveNotebook(notebook);
+  sendJson(res, 201, {
+    added,
+    flashcards: notebook.flashcards,
+    stats: flashcardStats(notebook.flashcards.cards),
+    mistakeStats: mistakeStats(notebook.mistakes)
+  });
 }
 
 async function handleGetResult(req, res, id, examId, attemptId) {
@@ -1464,6 +1546,18 @@ async function handleApi(req, res, pathname) {
       method === "POST"
     ) {
       await handleReviewFlashcard(req, res, id, parts[3]);
+      return;
+    }
+    if (parts.length === 4 && parts[2] === "mistakes" && parts[3] === "flashcards" && method === "POST") {
+      await handleMistakeFlashcards(req, res, id);
+      return;
+    }
+    if (parts.length === 4 && parts[2] === "mistakes" && method === "DELETE") {
+      await handleDeleteMistake(req, res, id, parts[3]);
+      return;
+    }
+    if (parts.length === 5 && parts[2] === "mistakes" && parts[4] === "resolve" && method === "POST") {
+      await handleResolveMistake(req, res, id, parts[3]);
       return;
     }
     if (parts.length === 3 && parts[2] === "exams" && method === "POST") {

@@ -71,3 +71,86 @@ test("unsupported and empty files fail with a visible extraction error", async (
     (error) => error instanceof ExtractionError && error.code === "NO_TEXT_FOUND"
   );
 });
+
+function stubOcr(text, calls) {
+  return async (url, init) => {
+    calls.push(JSON.parse(init.body));
+    return {
+      ok: true,
+      async json() {
+        return { output_text: text };
+      }
+    };
+  };
+}
+
+const OCR_TEST_CONFIG = { endpoint: "https://example.test/openai/v1", apiKey: "test", model: "gpt-5.4-mini", enabled: true };
+
+test("a scanned PDF is OCR'd page by page through the vision model", async () => {
+  const calls = [];
+  const buffer = await readFile(new URL("./fixtures/scanned-page.pdf", import.meta.url));
+  const result = await extractFile(buffer, "scanned-paper.pdf", {
+    ocr: { config: OCR_TEST_CONFIG, fetchImpl: stubOcr("# Bayes\n\nState Bayes' theorem.", calls) }
+  });
+  assert.equal(result.kind, "pdf");
+  assert.equal(result.pageCount, 1);
+  assert.equal(result.ocrPages, 1);
+  assert.equal(result.blocks.length, 1);
+  assert.equal(result.blocks[0].locator, "p. 1");
+  assert.match(result.blocks[0].text, /State Bayes' theorem/);
+  assert.equal(calls.length, 1);
+  const content = calls[0].input[0].content;
+  assert.equal(content[1].type, "input_image");
+  assert.ok(content[1].image_url.startsWith("data:image/png;base64,"));
+});
+
+test("a scanned PDF without the AI connection explains that OCR is needed", async () => {
+  const buffer = await readFile(new URL("./fixtures/scanned-page.pdf", import.meta.url));
+  await assert.rejects(
+    () =>
+      extractFile(buffer, "scanned-paper.pdf", {
+        ocr: { config: { enabled: false } }
+      }),
+    (error) =>
+      error instanceof ExtractionError &&
+      error.code === "NO_TEXT_FOUND" &&
+      /scanned/.test(error.message) &&
+      /OCR/.test(error.message)
+  );
+});
+
+test("a text PDF never calls OCR", async () => {
+  const calls = [];
+  const buffer = await readFile(new URL("./fixtures/rock-cycle.pdf", import.meta.url));
+  const result = await extractFile(buffer, "rock-cycle.pdf", {
+    ocr: { config: OCR_TEST_CONFIG, fetchImpl: stubOcr("wrong", calls) }
+  });
+  assert.equal(result.ocrPages, 0);
+  assert.equal(calls.length, 0);
+  assert.match(result.blocks[0].text, /Igneous rocks/);
+});
+
+test("an uploaded image is OCR'd, and a fake image is rejected", async () => {
+  const { createCanvas } = await import("@napi-rs/canvas");
+  const canvas = createCanvas(120, 60);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, 120, 60);
+  const png = canvas.toBuffer("image/png");
+  const calls = [];
+  const result = await extractFile(png, "notes-photo.png", {
+    ocr: { config: OCR_TEST_CONFIG, fetchImpl: stubOcr("Photo text about $P(A|B)$.", calls) }
+  });
+  assert.equal(result.kind, "image");
+  assert.equal(result.unit, "images");
+  assert.equal(result.blocks[0].locator, "image 1");
+  assert.match(result.blocks[0].text, /Photo text/);
+  assert.equal(calls[0].input[0].content[1].image_url.slice(0, 22), "data:image/png;base64,");
+  await assert.rejects(
+    () =>
+      extractFile(Buffer.from("not really a png at all"), "fake.png", {
+        ocr: { config: OCR_TEST_CONFIG, fetchImpl: stubOcr("x", []) }
+      }),
+    (error) => error instanceof ExtractionError && error.code === "IMAGE_READ_FAILED"
+  );
+});

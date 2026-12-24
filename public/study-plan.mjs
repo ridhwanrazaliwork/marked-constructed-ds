@@ -79,6 +79,7 @@ export function buildStudyPlan({
   topicStats = [],
   flashcards = null,
   examCount = 0,
+  openMistakes = 0,
   now = new Date()
 } = {}) {
   if (!examDate) {
@@ -184,7 +185,15 @@ export function buildStudyPlan({
     }
 
     if (!isExamDay && minutes >= 30) {
-      if (cards.length) {
+      if (Number(openMistakes) > 0) {
+        const missed = Number(openMistakes);
+        secondary = {
+          kind: "review",
+          title: `Fix ${missed} missed question${missed === 1 ? "" : "s"}`,
+          detail: "Open your mistake notes, redo each one without looking, then mark it fixed.",
+          target: "mistakes"
+        };
+      } else if (cards.length) {
         secondary = {
           kind: "flashcards",
           title: index === 0 && due > 0 ? `Flashcards: ${due} due today` : "Flashcards: quick recall",
@@ -246,6 +255,7 @@ export function buildStudyPlan({
     coversAllDays: totalDays + 1 <= MAX_PLAN_DAYS,
     shownDays: dayCount,
     flashcardCount: cards.length,
-    dueFlashcards: due
+    dueFlashcards: due,
+    openMistakes: Number(openMistakes) || 0
   };
 }

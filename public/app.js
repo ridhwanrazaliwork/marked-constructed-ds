@@ -47,6 +47,49 @@ function esc(value) {
     .replaceAll("'", "&#039;");
 }
 
+function inlineRich(raw) {
+  return esc(raw)
+    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/\$([^$\n]{1,240})\$/g, (_, tex) => {
+      const safe = esc(tex);
+      return `<span class="inline-math" data-tex-inline="${safe}">${safe}</span>`;
+    });
+}
+
+/* Worked answers are long plain text. Split them into readable paragraphs on
+   existing line breaks and on inline (a)/(b)/(c) sub-part markers, keep bold
+   and inline maths, and never dump one wall of text. */
+function richParagraphs(text) {
+  const clean = String(text ?? "").replace(/\r\n?/g, "\n").trim();
+  if (!clean) return "";
+  const lines = clean
+    .split(/\n+/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const blocks = [];
+  for (const line of lines) {
+    if (blockLikeList(line)) {
+      blocks.push(`<p class="rich-li">${inlineRich(line)}</p>`);
+      continue;
+    }
+    const markers = line.match(/(?:^|\s)\([a-hA-H][.)]\s/g) || [];
+    if (line.length > 120 && markers.length >= 2) {
+      const parts = line
+        .split(/\s+(?=\([a-hA-H][.)]\s)/)
+        .map((part) => part.trim())
+        .filter(Boolean);
+      for (const part of parts) blocks.push(`<p>${inlineRich(part)}</p>`);
+    } else {
+      blocks.push(`<p>${inlineRich(line)}</p>`);
+    }
+  }
+  return blocks.join("");
+}
+
+function blockLikeList(line) {
+  return /^([-–•*]|\d+[.)])\s+/.test(line) && line.length < 600;
+}
+
 function clip(text, length = 130) {
   const clean = String(text ?? "").replace(/\s+/g, " ").trim();
   return clean.length > length ? `${clean.slice(0, length - 1).trimEnd()}…` : clean;
@@ -198,6 +241,7 @@ function parseRoute() {
   if (parts.length === 3 && parts[2] === "exams") return { name: "notebook", id, tab: "exams" };
   if (parts.length === 3 && parts[2] === "flashcards") return { name: "notebook", id, tab: "cards" };
   if (parts.length === 3 && parts[2] === "plan") return { name: "notebook", id, tab: "plan" };
+  if (parts.length === 3 && parts[2] === "mistakes") return { name: "notebook", id, tab: "mistakes" };
   if (parts.length === 4 && parts[2] === "exam") return { name: "exam", id, examId: parts[3] };
   if (parts.length === 5 && parts[2] === "result") {
     return { name: "result", id, examId: parts[3], attemptId: parts[4] };
@@ -438,7 +482,7 @@ async function refreshHealth() {
     state.health = {
       ok: false,
       ai: { enabled: false, model: null },
-      acceptedExtensions: [".pdf", ".pptx", ".docx", ".txt", ".md"],
+      acceptedExtensions: [".pdf", ".pptx", ".docx", ".png", ".jpg", ".jpeg", ".webp", ".txt", ".md"],
       maxFileBytes: 15 * 1024 * 1024,
       demoNotebookId: "demo-bayes"
     };
@@ -573,6 +617,17 @@ function renderMath(root = appEl) {
       node.textContent = node.dataset.tex;
     }
   });
+  root.querySelectorAll("[data-tex-inline]").forEach((node) => {
+    try {
+      window.katex.render(node.dataset.texInline, node, {
+        displayMode: false,
+        throwOnError: false,
+        strict: "ignore"
+      });
+    } catch {
+      node.textContent = node.dataset.texInline;
+    }
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -661,9 +716,9 @@ function renderHome() {
             </span>
             <strong>Drop your files here</strong>
             <span>or <u>browse</u> your computer</span>
-            <small>PDF, PPTX, DOCX, TXT or Markdown · up to 5 files · 15 MB each</small>
+            <small>PDF, PPTX, DOCX, image (PNG/JPG/WEBP), TXT or Markdown · up to 5 files · 15 MB each</small>
           </label>
-          <input class="sr-only" id="fileInput" type="file" multiple accept=".pdf,.pptx,.docx,.txt,.md,.markdown" ${uploadDisabled} />
+          <input class="sr-only" id="fileInput" type="file" multiple accept=".pdf,.pptx,.docx,.png,.jpg,.jpeg,.webp,.txt,.md,.markdown" ${uploadDisabled} />
           ${fileList}
           <div class="field-grid">
             <label class="field">
@@ -734,7 +789,7 @@ function renderHome() {
 }
 
 function allowedUploadFile(file) {
-  const allowed = state.health?.acceptedExtensions || [".pdf", ".pptx", ".docx", ".txt", ".md"];
+  const allowed = state.health?.acceptedExtensions || [".pdf", ".pptx", ".docx", ".png", ".jpg", ".jpeg", ".webp", ".txt", ".md"];
   return allowed.some((extension) => file.name.toLowerCase().endsWith(extension));
 }
 
@@ -750,7 +805,7 @@ function bindHome() {
     if (!incoming.length) return;
     const unsupported = incoming.find((file) => !allowedUploadFile(file));
     if (unsupported) {
-      state.upload.error = `“${unsupported.name}” is not a supported file. Use PDF, PPTX, DOCX, TXT or Markdown.`;
+      state.upload.error = `“${unsupported.name}” is not a supported file. Use PDF, PPTX, DOCX, image (PNG/JPG/WEBP), TXT or Markdown.`;
       state.upload.files = [];
     } else if (incoming.length > 5) {
       state.upload.error = "Choose up to 5 files at a time.";
@@ -1015,9 +1070,9 @@ function pastPaperAnswersTemplate(entry, data) {
                     <span class="paper-answer-q"><strong>${esc(paperName.get(item.paperId) || "Past paper")}</strong>${esc(clip(item.question, 155))}</span>
                   </summary>
                   <div class="paper-answer-body">
-                    <p class="paper-answer-question">${esc(item.question)}</p>
-                    <div class="paper-answer-final"><span class="kicker">Answer</span><p>${esc(item.answer)}</p></div>
-                    ${item.steps?.length ? `<div class="paper-answer-steps"><span class="kicker">Working</span><ol>${item.steps.map((step) => `<li>${esc(step)}</li>`).join("")}</ol></div>` : ""}
+                    <div class="paper-answer-question"><span class="kicker">Question</span>${richParagraphs(item.question)}</div>
+                    <div class="paper-answer-final"><span class="kicker">Answer</span>${richParagraphs(item.answer)}</div>
+                    ${item.steps?.length ? `<div class="paper-answer-steps"><span class="kicker">Working</span><ol>${item.steps.map((step) => `<li>${inlineRich(step)}</li>`).join("")}</ol></div>` : ""}
                     <span class="citations">${citationChips(item.sourceIds)}</span>
                   </div>
                 </details>
@@ -1046,11 +1101,11 @@ function subjectPapersTemplate(data) {
     <form id="paperUploadForm" class="paper-upload">
       <label class="field">
         <span>Add past papers <small>multiple files OK</small></span>
-        <input id="paperUploadInput" type="file" multiple accept=".pdf,.pptx,.docx,.txt,.md,.markdown" />
+        <input id="paperUploadInput" type="file" multiple accept=".pdf,.pptx,.docx,.png,.jpg,.jpeg,.webp,.txt,.md,.markdown" />
       </label>
       <button class="btn btn-outline" type="submit">Upload past papers <span aria-hidden="true">→</span></button>
     </form>
-    <p class="inline-note">Past papers are kept separate from topic notes. Duplicate files are skipped by content hash. Existing reports stay visible but are marked out of date if you add another paper.</p>
+    <p class="inline-note">Past papers are kept separate from topic notes. Duplicate files are skipped by content hash. Scanned PDFs and photos are OCR'd page by page with the vision model. Existing reports stay visible but are marked out of date if you add another paper.</p>
 
     ${
       papers.length
@@ -1438,8 +1493,8 @@ function sourcesTabTemplate(data) {
     <div class="file-row">${files.map(fileSummaryTemplate).join("")}</div>
     <form id="appendFilesForm" class="append-files">
       <label class="field">
-        <span>Add more notes to this topic <small>PDF, PPTX, DOCX, TXT or Markdown · several files OK</small></span>
-        <input id="appendFilesInput" type="file" multiple accept=".pdf,.pptx,.docx,.txt,.md,.markdown" />
+        <span>Add more notes to this topic <small>PDF, PPTX, DOCX, image (PNG/JPG/WEBP), TXT or Markdown · several files OK</small></span>
+        <input id="appendFilesInput" type="file" multiple accept=".pdf,.pptx,.docx,.png,.jpg,.jpeg,.webp,.txt,.md,.markdown" />
       </label>
       <button class="btn btn-outline" type="submit">Append files <span aria-hidden="true">→</span></button>
     </form>
@@ -2709,12 +2764,14 @@ function examsTabTemplate(data) {
 const PLAN_TARGET_LABEL = {
   brief: "Open brief",
   exams: "Open exams",
-  cards: "Open flashcards"
+  cards: "Open flashcards",
+  mistakes: "Open mistakes"
 };
 
 function planTargetHref(notebookId, target) {
   if (target === "cards") return `#/notebook/${encodeURIComponent(notebookId)}/cards`;
   if (target === "exams") return `#/notebook/${encodeURIComponent(notebookId)}/exams`;
+  if (target === "mistakes") return `#/notebook/${encodeURIComponent(notebookId)}/mistakes`;
   return `#/notebook/${encodeURIComponent(notebookId)}/brief`;
 }
 
@@ -2846,6 +2903,84 @@ function learningMapTemplate(data) {
   `;
 }
 
+function mistakeItemTemplate(item) {
+  const resolved = Boolean(item.resolvedAt);
+  const typeLabel = TYPE_LABEL[item.type] || item.type || "question";
+  return `
+    <li>
+      <details class="mistake-item ${resolved ? "is-resolved" : ""}">
+        <summary>
+          <span class="mistake-score">${item.marksAwarded}/${item.marks}</span>
+          <span class="mistake-summary-text">
+            <span class="mistake-topic">${esc(item.topic)} · ${esc(typeLabel)}</span>
+            <span>${esc(clip(item.prompt, 150))}</span>
+          </span>
+        </summary>
+        <div class="mistake-body">
+          <div class="mistake-question"><span class="kicker">Question</span>${richParagraphs(item.prompt)}</div>
+          <div class="mistake-boxes">
+            <div class="mistake-box mistake-yours"><span class="kicker">Your answer</span>${richParagraphs(item.yourAnswer)}</div>
+            <div class="mistake-box mistake-right"><span class="kicker">Correct answer</span>${richParagraphs(item.correctAnswer)}</div>
+          </div>
+          ${item.feedback ? `<div class="mistake-note"><span class="kicker">Marker feedback</span>${richParagraphs(item.feedback)}</div>` : ""}
+          ${item.explanation ? `<div class="mistake-note"><span class="kicker">Why</span>${richParagraphs(item.explanation)}</div>` : ""}
+          <div class="mistake-foot">
+            <span class="mistake-meta">${esc(item.examTitle || "Mock exam")}${item.explanation ? "" : ""}</span>
+            <span class="citations">${citationChips(item.sourceIds)}</span>
+          </div>
+          <div class="mistake-actions">
+            <button class="btn btn-outline btn-small" type="button" data-mistake-resolve="${resolved ? "reopen" : "fix"}" data-mistake-id="${esc(item.id)}">${resolved ? "Reopen" : "Mark fixed"}</button>
+            <button class="text-button" type="button" data-mistake-delete="${esc(item.id)}">Delete</button>
+          </div>
+        </div>
+      </details>
+    </li>
+  `;
+}
+
+function mistakesTabTemplate(data) {
+  const mistakes = data.mistakes || [];
+  const stats = data.mistakeStats || { open: 0, resolved: 0, total: mistakes.length };
+  const open = mistakes.filter((item) => !item.resolvedAt);
+  const fixed = mistakes.filter((item) => item.resolvedAt);
+  return `
+    <div class="tab-head">
+      <div>
+        <p class="kicker">Mistakes · revision notes</p>
+        <h2>Turn wrong answers into marks.</h2>
+        <p class="lede">Every question you lost marks on in a mock exam is saved here automatically — your answer, the correct answer, the marker feedback and the source. Redo it without looking, then mark it fixed.</p>
+      </div>
+    </div>
+    ${
+      mistakes.length
+        ? `<div class="mistake-summary">
+            <div><span class="kicker">To fix</span><strong>${stats.open}</strong></div>
+            <div><span class="kicker">Fixed</span><strong>${stats.resolved}</strong></div>
+            <button class="btn btn-outline btn-small" type="button" data-mistake-cards ${stats.open ? "" : "disabled"}>Make flashcards from mistakes</button>
+          </div>`
+        : ``
+    }
+    ${
+      !mistakes.length
+        ? `<div class="plan-empty">
+            <p class="kicker">Mistake notes</p>
+            <h3>No mistakes yet.</h3>
+            <p>Sit a mock exam. Any question you lose marks on lands here automatically with the correct answer and the reason.</p>
+            <a class="btn btn-primary" href="#/notebook/${encodeURIComponent(data.notebook.id)}/exams">Sit a mock exam <span aria-hidden="true">→</span></a>
+          </div>`
+        : `${
+            open.length
+              ? `<section class="mistake-group"><div class="subhead-row"><h3>To fix</h3><span>${open.length} open</span></div><ul class="mistake-list">${open.map(mistakeItemTemplate).join("")}</ul></section>`
+              : ""
+          }${
+            fixed.length
+              ? `<section class="mistake-group"><div class="subhead-row"><h3>Fixed</h3><span>${fixed.length} cleared</span></div><ul class="mistake-list">${fixed.map(mistakeItemTemplate).join("")}</ul></section>`
+              : ""
+          }`
+    }
+  `;
+}
+
 function studyPlanTabTemplate(data) {
   const notebook = data.notebook;
   const plan = buildStudyPlan({
@@ -2855,7 +2990,8 @@ function studyPlanTabTemplate(data) {
     sections: (data.brief?.sections || []).map((section) => section.heading),
     topicStats: data.topicStats || [],
     flashcards: data.flashcards,
-    examCount: (data.exams || []).length
+    examCount: (data.exams || []).length,
+    openMistakes: data.mistakeStats?.open || 0
   });
   const hasPlan = plan.status === "ready";
   const learningMap = learningMapTemplate(data);
@@ -2916,7 +3052,7 @@ function studyPlanTabTemplate(data) {
           <div class="plan-grid" aria-label="Day by day study plan">
             ${plan.days.map((day) => planDayTemplate(notebook.id, day)).join("")}
           </div>
-          <p class="plan-footnote">Revision is evidence-led: marked topics shape the practice blocks; flashcards are scheduled separately. ${plan.flashcardCount ? `${plan.flashcardCount} cards in this notebook.` : "Generate a flashcard deck to add quick recall sessions."}</p>
+          <p class="plan-footnote">Revision is evidence-led: marked topics shape the practice blocks; flashcards are scheduled separately. ${plan.openMistakes ? `${plan.openMistakes} missed question${plan.openMistakes === 1 ? "" : "s"} are waiting in Mistakes. ` : ""}${plan.flashcardCount ? `${plan.flashcardCount} cards in this notebook.` : "Generate a flashcard deck to add quick recall sessions."}</p>
         `
     }
     ${hasPlan ? "" : learningMap}
@@ -3049,6 +3185,7 @@ function renderNotebook(data, tab) {
     { key: "brief", label: "Study brief", href: `#/notebook/${encodeURIComponent(nb.id)}/brief` },
     { key: "cards", label: "Flashcards", href: `#/notebook/${encodeURIComponent(nb.id)}/flashcards` },
     { key: "exams", label: "Mock exams", href: `#/notebook/${encodeURIComponent(nb.id)}/exams` },
+    { key: "mistakes", label: "Mistakes", href: `#/notebook/${encodeURIComponent(nb.id)}/mistakes` },
     { key: "plan", label: "Study plan", href: `#/notebook/${encodeURIComponent(nb.id)}/plan` }
   ];
   const body =
@@ -3060,7 +3197,9 @@ function renderNotebook(data, tab) {
           ? flashcardsTabTemplate(data)
           : tab === "plan"
             ? studyPlanTabTemplate(data)
-            : sourcesTabTemplate(data);
+            : tab === "mistakes"
+              ? mistakesTabTemplate(data)
+              : sourcesTabTemplate(data);
   const metaParts = [
     `${nb.sourceCount} ${plural(nb.sourceCount, "source")}`,
     `${nb.unitCount} ${plural(nb.unitCount, "section")} extracted`,
@@ -3095,7 +3234,7 @@ function renderNotebook(data, tab) {
           .map(
             (item) => `
               <a class="notebook-tab ${item.key === tab ? "is-active" : ""}" href="${item.href}" ${item.key === tab ? 'aria-current="page"' : ""}>
-                ${esc(item.label)}${item.key === "brief" && data.brief ? `<span class="tab-mark" aria-label="ready">✓</span>` : ""}${item.key === "exams" && data.exams.length ? `<span class="tab-count">${data.exams.length}</span>` : ""}${item.key === "cards" && data.flashcards?.cards?.length ? `<span class="tab-count">${data.flashcards.cards.length}</span>` : ""}
+                ${esc(item.label)}${item.key === "brief" && data.brief ? `<span class="tab-mark" aria-label="ready">✓</span>` : ""}${item.key === "exams" && data.exams.length ? `<span class="tab-count">${data.exams.length}</span>` : ""}${item.key === "cards" && data.flashcards?.cards?.length ? `<span class="tab-count">${data.flashcards.cards.length}</span>` : ""}${item.key === "mistakes" && data.mistakeStats?.open ? `<span class="tab-count">${data.mistakeStats.open}</span>` : ""}
               </a>
             `
           )
@@ -3196,6 +3335,75 @@ function bindBayesLab() {
 function bindNotebook(data, tab) {
   const id = data.notebook.id;
   const seq = state.seq;
+  appEl.querySelectorAll("[data-mistake-resolve]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      if (button.disabled) return;
+      hideNotebookError();
+      const resolved = button.dataset.mistakeResolve === "fix";
+      button.disabled = true;
+      try {
+        await api(
+          `/api/notebooks/${encodeURIComponent(id)}/mistakes/${encodeURIComponent(button.dataset.mistakeId)}/resolve`,
+          {
+            method: "POST",
+            headers: JSON_HEADERS,
+            body: JSON.stringify({ resolved })
+          }
+        );
+        if (seq !== state.seq) return;
+        await loadNotebookIntoView(id, "mistakes");
+        showToast(resolved ? "Marked as fixed." : "Mistake reopened.");
+      } catch (error) {
+        if (seq !== state.seq) return;
+        showNotebookError(error.message || "Could not update this mistake.");
+        button.disabled = false;
+      }
+    });
+  });
+
+  appEl.querySelectorAll("[data-mistake-delete]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      if (button.disabled) return;
+      if (!window.confirm("Delete this mistake note?")) return;
+      hideNotebookError();
+      button.disabled = true;
+      try {
+        await api(
+          `/api/notebooks/${encodeURIComponent(id)}/mistakes/${encodeURIComponent(button.dataset.mistakeDelete)}`,
+          { method: "DELETE" }
+        );
+        if (seq !== state.seq) return;
+        await loadNotebookIntoView(id, "mistakes");
+        showToast("Mistake deleted.");
+      } catch (error) {
+        if (seq !== state.seq) return;
+        showNotebookError(error.message || "Could not delete this mistake.");
+        button.disabled = false;
+      }
+    });
+  });
+
+  appEl.querySelector("[data-mistake-cards]")?.addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    if (button.disabled) return;
+    hideNotebookError();
+    const label = button.textContent.trim();
+    setButtonBusy(button, "Adding cards…");
+    try {
+      const result = await api(`/api/notebooks/${encodeURIComponent(id)}/mistakes/flashcards`, {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: "{}"
+      });
+      if (seq !== state.seq) return;
+      await loadNotebookIntoView(id, "mistakes");
+      showToast(`${result.added} flashcard${result.added === 1 ? "" : "s"} added from mistakes.`);
+    } catch (error) {
+      if (seq !== state.seq) return;
+      resetButton(button, label);
+      showNotebookError(error.message || "Could not add mistake flashcards.");
+    }
+  });
   appEl.querySelectorAll("[data-action='generate-brief']").forEach((button) => {
     button.addEventListener("click", async () => {
       if (button.disabled) return;
@@ -3992,6 +4200,9 @@ function renderResult(data) {
       </section>
       <footer class="result-actions">
         <div>${retake}</div>
+        ${!isSubjectResult && data.questions.some((q) => Number(q.marksAwarded ?? 0) < Number(q.maxMarks ?? q.marks ?? 0))
+          ? `<a class="btn btn-primary" href="#/notebook/${encodeURIComponent(data.notebook.id)}/mistakes">Review mistakes <span aria-hidden="true">→</span></a>`
+          : ""}
         <a class="btn btn-outline" href="${examHref}">${isSubjectResult ? "Back to subject" : "Back to notebook"}</a>
       </footer>
       <p class="result-footnote">Objective answers were scored automatically. Written answers were marked against the rubric${aiEnabled() ? ` with ${esc(aiModelLabel())}` : ""}. The source references are shown with each question so you can check the marking.${data.exam.coverage?.truncated ? " This exam was built from a partial selection of the notebook because the source was long." : ""}</p>

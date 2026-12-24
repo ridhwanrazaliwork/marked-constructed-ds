@@ -137,3 +137,28 @@ test("exam generation can include a past-paper pattern without treating it as a 
   assert.match(request.instructions, /not rely on the pattern as a fact source/i);
   assert.deepEqual(request.includedIds, ["s1"]);
 });
+
+test("long multi-part worked answers pass and oversize fields report their length", () => {
+  const longQuestion = "Q1. " + "Explain each part of the question. ".repeat(24).trim();
+  assert.ok(longQuestion.length > 700 && longQuestion.length < 2000);
+  const longAnswer = "Answer. " + "Step through the working carefully. ".repeat(80).trim();
+  assert.ok(longAnswer.length > 1400 && longAnswer.length < 6000);
+  const item = {
+    paperId: "p1",
+    number: "Q1",
+    question: longQuestion,
+    answer: longAnswer,
+    steps: Array.from({ length: 16 }, (_, i) => `Step ${i + 1} of the derivation.`),
+    sourceIds: ["s1"]
+  };
+  const checked = validatePastPaperAnswers({ items: [item] }, paperSources, ["p1", "p2"]);
+  assert.equal(checked[0].answer.length, longAnswer.length);
+  assert.throws(
+    () => validatePastPaperAnswers({ items: [{ ...item, question: "Q".repeat(2100) }] }, paperSources, ["p1", "p2"]),
+    /8–2000 characters \(got 2100\)/
+  );
+  assert.throws(
+    () => validatePastPaperAnswers({ items: [{ ...item, answer: "A".repeat(6100) }] }, paperSources, ["p1", "p2"]),
+    /8–6000 characters \(got 6100\)/
+  );
+});
