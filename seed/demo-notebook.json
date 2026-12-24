@@ -207,6 +207,12 @@
           "explanation": "The posterior P(H | E) is the updated probability after E is observed. The prior is P(H), and the likelihood is P(E | H).",
           "sourceIds": [
             "s1"
+          ],
+          "optionNotes": [
+            "It names the probability before seeing evidence, not the updated probability.",
+            "It names the chance of evidence under a hypothesis, not the updated hypothesis.",
+            "Correct: the posterior is the updated probability after evidence.",
+            "It names the total probability of the evidence, not the updated hypothesis."
           ]
         },
         {
@@ -225,6 +231,12 @@
           "explanation": "Sensitivity is the probability of a positive test among people who have the disease: P(test positive | disease).",
           "sourceIds": [
             "s2"
+          ],
+          "optionNotes": [
+            "Correct: sensitivity conditions on having the disease.",
+            "This is the conditional reversed — it describes positive predictive value, not sensitivity.",
+            "This conditions on not having disease and describes specificity.",
+            "This is a related positive-test probability, but not sensitivity."
           ]
         },
         {
@@ -243,6 +255,12 @@
           "explanation": "At 1% prevalence there are 9 true positives and 99 false positives among 1,000 people. The healthy group is much larger, so its 10% false-positive rate produces more positive results.",
           "sourceIds": [
             "s2"
+          ],
+          "optionNotes": [
+            "Sensitivity 90% means the test misses only about 10% of true cases.",
+            "Correct: the 99 false positives among 990 healthy people outnumber the 9 true positives.",
+            "The two rates happen to be equal here, but equality is not the reason.",
+            "At 1% prevalence the disease is rare, not more common."
           ]
         },
         {
@@ -261,6 +279,12 @@
           "explanation": "With 10% prevalence there are 90 true positives and 90 false positives, so PPV is 50% rather than about 8.3%. A higher base rate makes a positive test more informative.",
           "sourceIds": [
             "s3"
+          ],
+          "optionNotes": [
+            "A higher base rate increases PPV rather than decreasing it.",
+            "PPV depends on prevalence, so it does not stay fixed.",
+            "Correct: more true positives and relatively fewer false positives raise PPV to 50%.",
+            "PPV cannot become zero here because true positives still occur."
           ]
         },
         {
@@ -279,6 +303,12 @@
           "explanation": "Total probability adds the two disjoint branches that produce a positive test: disease and positive, plus no disease and positive.",
           "sourceIds": [
             "s3"
+          ],
+          "optionNotes": [
+            "This adds a conditional probability to a prior instead of adding both weighted branches.",
+            "Correct: add P(positive | D)P(D) and P(positive | not-D)P(not-D).",
+            "This mixes the directions of conditioning and uses the wrong branches.",
+            "This is a ratio, not the sum over both disjoint branches."
           ]
         },
         {
@@ -297,6 +327,12 @@
           "explanation": "Sensitivity conditions on disease: P(+ | D). Positive predictive value conditions on a positive test: P(D | +). Reversing the conditional changes the meaning.",
           "sourceIds": [
             "s3"
+          ],
+          "optionNotes": [
+            "These two are reversed — this is the commonest sensitivity/PPV mix-up.",
+            "Correct: sensitivity is P(test positive | disease); PPV is P(disease | test positive).",
+            "They condition on different starting information and are not equal in general.",
+            "They describe different conditional probabilities, not prevalence."
           ]
         },
         {
@@ -311,7 +347,8 @@
           "explanation": "1% of 1,000 is 10 people with the disease. With 90% sensitivity, 0.9 × 10 = 9 of them test positive.",
           "sourceIds": [
             "s2"
-          ]
+          ],
+          "misconception": "A common slip is to call the 10 people with disease the number of true positives; only 90% of those 10 test positive."
         },
         {
           "id": "q8",
@@ -325,7 +362,8 @@
           "explanation": "There are 990 people without the disease. With 90% specificity, 10% of them test positive falsely: 0.10 × 990 = 99.",
           "sourceIds": [
             "s2"
-          ]
+          ],
+          "misconception": "A common slip is to apply the 90% sensitivity to healthy people; false positives depend on specificity and the 990 healthy people."
         },
         {
           "id": "q9",
@@ -339,7 +377,8 @@
           "explanation": "9 / 108 = 1/12 ≈ 0.0833, which is about 8.3%.",
           "sourceIds": [
             "s2"
-          ]
+          ],
+          "misconception": "A common slip is to use 9/1,000 or 9/100; the denominator must be all positive tests, 9 + 99 = 108."
         },
         {
           "id": "q10",
@@ -353,7 +392,8 @@
           "explanation": "100 people have the disease: 90 test positive. Of the 900 healthy people, 90 test positive falsely. PPV = 90 / (90 + 90) = 50%.",
           "sourceIds": [
             "s3"
-          ]
+          ],
+          "misconception": "A common slip is to keep the 1% PPV; at 10% prevalence there are 90 true positives and 90 false positives."
         }
       ],
       "attempts": []

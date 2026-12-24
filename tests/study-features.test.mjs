@@ -4,6 +4,8 @@ import { readFile } from "node:fs/promises";
 import { buildStudyPlan, localDateKey } from "../public/study-plan.mjs";
 import { createFlashcardDeck, flashcardStats, reviewFlashcard } from "../lib/flashcards.mjs";
 import { validateFlashcards } from "../lib/ai.mjs";
+import { buildLearningMap, masteryBand } from "../public/learning-map.mjs";
+import { bayesLabResult, bayesPpvCurve, supportsBayesLab } from "../public/bayes-lab.mjs";
 
 test("the study plan is deterministic and turns inputs into a dated schedule", () => {
   const plan = buildStudyPlan({
@@ -112,4 +114,56 @@ test("flashcard validation enforces standalone cards, uniqueness and citations",
   );
   assert.equal(seed.flashcards.cards.length, 10);
   assert.equal(validateFlashcards({ cards: seed.flashcards.cards }, seed.sources).length, 10);
+});
+
+test("the weak-topic map links topic mastery to brief sections through shared evidence", async () => {
+  const graph = buildLearningMap({
+    brief: {
+      sections: [
+        { heading: "The update rule", sourceIds: ["s1"] },
+        { heading: "Base rates and conditional direction", sourceIds: ["s2", "s3"] }
+      ]
+    },
+    topicStats: [
+      { topic: "Conditional direction", percentage: 0, sourceIds: ["s3"] },
+      { topic: "Bayes' rule", percentage: 100, sourceIds: ["s1"] }
+    ]
+  });
+  assert.equal(graph.status, "ready");
+  assert.equal(graph.topics.length, 2);
+  assert.equal(graph.topics[0].band, "weak");
+  assert.equal(graph.topics[1].band, "strong");
+  assert.deepEqual(
+    graph.edges.map((edge) => [edge.from, edge.to]).sort(),
+    [
+      ["sec_1", "topic_2"],
+      ["sec_2", "topic_1"]
+    ]
+  );
+  assert.equal(masteryBand(50).label, "Getting there");
+  assert.equal(masteryBand(85).label, "Strong");
+  assert.equal(buildLearningMap({ brief: { sections: [] }, topicStats: [] }).status, "no-data");
+
+  const seed = JSON.parse(
+    await readFile(new URL("../seed/demo-notebook.json", import.meta.url), "utf8")
+  );
+  assert.equal(supportsBayesLab(seed.sources), true);
+});
+
+test("the Bayes lab updates PPV, true positives and false positives deterministically", async () => {
+  const baseline = bayesLabResult({ prevalence: 1, sensitivity: 90, specificity: 90 });
+  assert.equal(Math.round(baseline.truePositives), 9);
+  assert.equal(Math.round(baseline.falsePositives), 99);
+  assert.equal(Math.round(baseline.positiveTests), 108);
+  assert.ok(Math.abs(baseline.positivePredictiveValue - 8.333333) < 0.001);
+
+  const higher = bayesLabResult({ prevalence: 10, sensitivity: 90, specificity: 90 });
+  assert.equal(Math.round(higher.positivePredictiveValue), 50);
+  assert.equal(Math.round(higher.truePositives), 90);
+  assert.equal(Math.round(higher.falsePositives), 90);
+
+  const curve = bayesPpvCurve({ sensitivity: 90, specificity: 90, points: 10 });
+  assert.equal(curve.length, 11);
+  assert.ok(curve.at(-1).ppv > curve[0].ppv);
+  assert.equal(supportsBayesLab([{ text: "A prior and a posterior walk into a bar." }]), false);
 });

@@ -30,10 +30,26 @@ function goodQuestion(type, topic, answerIndex = 0) {
     sourceIds: ["s1"]
   };
   if (type === "mcq") {
-    return { ...base, options: ["Correct option", "Plausible but wrong", "Also wrong", "Wrong again"], answerIndex };
+    return {
+      ...base,
+      options: ["Correct option", "Plausible but wrong", "Also wrong", "Wrong again"],
+      answerIndex,
+      optionNotes: [
+        "This is correct because it matches the stated source relationship.",
+        "This sounds plausible but reverses the conditional direction.",
+        "This confuses the evidence with the hypothesis.",
+        "This confuses a marginal probability with a conditional one."
+      ]
+    };
   }
   if (type === "numeric") {
-    return { ...base, answer: 0.25, tolerance: 0.01, unit: "" };
+    return {
+      ...base,
+      answer: 0.25,
+      tolerance: 0.01,
+      unit: "",
+      misconception: "A tempting mistake is to use the healthy group as the numerator instead of the positive-test group."
+    };
   }
   return { ...base, modelAnswer: "A concise full-credit model answer.", rubric: ["Names the key idea", "Explains the link"] };
 }
@@ -458,4 +474,47 @@ test("LangGraph visual router repairs an invalid plot and falls back when 3D kee
   assert.equal(failedCalls, 4);
   assert.equal(failed.visual.steps.length, 3);
   assert.ok(failed.visual.steps.every((step) => step.sourceIds.length >= 1));
+});
+
+test("exam generation can require misconception notes for MCQ and numeric questions", async () => {
+  const raw = {
+    questions: [
+      goodQuestion("mcq", "Prior", 0),
+      goodQuestion("mcq", "Likelihood", 1),
+      goodQuestion("numeric", "Posterior"),
+      goodQuestion("short", "Prior"),
+      goodQuestion("short", "Likelihood")
+    ]
+  };
+  const checked = validateExamQuestions(raw, sources, { count: 5, requireMisconceptions: true });
+  assert.equal(checked[0].optionNotes.length, 4);
+  assert.match(checked[0].optionNotes[1], /conditional/);
+  assert.match(checked[2].misconception, /tempting mistake/);
+
+  const missingOptionNotes = structuredClone(raw);
+  delete missingOptionNotes.questions[0].optionNotes;
+  assert.throws(
+    () => validateExamQuestions(missingOptionNotes, sources, { count: 5, requireMisconceptions: true }),
+    /optionNotes/
+  );
+
+  const missingNumericTrap = structuredClone(raw);
+  delete missingNumericTrap.questions[2].misconception;
+  assert.throws(
+    () => validateExamQuestions(missingNumericTrap, sources, { count: 5, requireMisconceptions: true }),
+    /misconception/
+  );
+
+  const shortOptionNotes = structuredClone(raw);
+  shortOptionNotes.questions[0].optionNotes = ["only one note"];
+  assert.throws(
+    () => validateExamQuestions(shortOptionNotes, sources, { count: 5, requireMisconceptions: true }),
+    /exactly four strings/
+  );
+
+  const seed = JSON.parse(
+    await readFile(new URL("../seed/demo-notebook.json", import.meta.url), "utf8")
+  );
+  assert.ok(seed.exams[0].questions.filter((question) => question.type === "mcq").every((question) => question.optionNotes?.length === 4));
+  assert.ok(seed.exams[0].questions.filter((question) => question.type === "numeric").every((question) => question.misconception));
 });

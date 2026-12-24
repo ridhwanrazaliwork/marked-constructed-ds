@@ -1,4 +1,6 @@
 import { buildStudyPlan, localDateKey } from "/study-plan.mjs";
+import { buildLearningMap, masteryBand } from "/learning-map.mjs";
+import { bayesLabResult, bayesPpvCurve, supportsBayesLab } from "/bayes-lab.mjs";
 
 const appEl = document.querySelector("#app");
 const aiStatusEl = document.querySelector("#aiStatus");
@@ -1762,6 +1764,101 @@ async function mountVisuals(root) {
   }
 }
 
+function formatBayesPercent(value) {
+  return `${Math.round(Number(value) * 10) / 10}%`;
+}
+
+function bayesChartSvg(result, curve, maxPrevalence = 30) {
+  const width = 860;
+  const height = 300;
+  const left = 62;
+  const right = 24;
+  const top = 22;
+  const bottom = 49;
+  const innerW = width - left - right;
+  const innerH = height - top - bottom;
+  const x = (value) => left + (value / maxPrevalence) * innerW;
+  const y = (value) => top + (1 - Math.max(0, Math.min(100, value)) / 100) * innerH;
+  const parts = [];
+  const yTicks = [0, 25, 50, 75, 100];
+  const xTicks = [1, 5, 10, 15, 20, 25, 30];
+  for (const tick of yTicks) {
+    parts.push(`<line class="bayes-grid" x1="${left}" y1="${y(tick).toFixed(1)}" x2="${width - right}" y2="${y(tick).toFixed(1)}"></line>`);
+    parts.push(`<text class="bayes-tick" x="${left - 12}" y="${(y(tick) + 4).toFixed(1)}" text-anchor="end">${tick}%</text>`);
+  }
+  for (const tick of xTicks) {
+    parts.push(`<line class="bayes-grid" x1="${x(tick).toFixed(1)}" y1="${top}" x2="${x(tick).toFixed(1)}" y2="${top + innerH}"></line>`);
+    parts.push(`<text class="bayes-tick" x="${x(tick).toFixed(1)}" y="${top + innerH + 19}" text-anchor="middle">${tick}%</text>`);
+  }
+  parts.push(
+    `<path class="bayes-curve" d="${curve.map((point, index) => `${index ? "L" : "M"} ${x(point.prevalence).toFixed(1)} ${y(point.ppv).toFixed(1)}`).join(" ")}"></path>`
+  );
+  const currentX = x(result.prevalence);
+  const currentY = y(result.positivePredictiveValue);
+  parts.push(
+    `<line class="bayes-reader-line" x1="${currentX.toFixed(1)}" y1="${currentY.toFixed(1)}" x2="${currentX.toFixed(1)}" y2="${top + innerH}" stroke-dasharray="4 4"></line>`,
+    `<circle class="bayes-point" cx="${currentX.toFixed(1)}" cy="${currentY.toFixed(1)}" r="5.2"></circle>`
+  );
+  const labelAnchor = currentX > width - 120 ? "end" : "start";
+  const labelX = currentX + (labelAnchor === "end" ? -10 : 10);
+  parts.push(
+    `<text class="bayes-point-label" x="${labelX.toFixed(1)}" y="${Math.max(top + 12, currentY - 10).toFixed(1)}" text-anchor="${labelAnchor}">${esc(formatBayesPercent(result.positivePredictiveValue))}</text>`,
+    `<text class="bayes-axis-label" x="${left + innerW / 2}" y="${height - 9}" text-anchor="middle">Prevalence (%)</text>`,
+    `<text class="bayes-axis-label" transform="rotate(-90 17 ${top + innerH / 2})" x="17" y="${top + innerH / 2}" text-anchor="middle">PPV (%)</text>`
+  );
+  return `<svg class="bayes-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="Positive predictive value rises with prevalence from ${esc(formatBayesPercent(result.positivePredictiveValue))} at ${esc(String(result.prevalence))} percent.">${parts.join("")}</svg>`;
+}
+
+function bayesLabTemplate(data) {
+  if (!supportsBayesLab(data.sources)) return "";
+  const initial = bayesLabResult({ prevalence: 1, sensitivity: 90, specificity: 90 });
+  const curve = bayesPpvCurve({ sensitivity: 90, specificity: 90 });
+  return `
+    <section class="bayes-lab" data-bayes-lab aria-labelledby="bayesLabHeading">
+      <header class="bayes-lab-head">
+        <div>
+          <p class="kicker">Explore · live model</p>
+          <h3 id="bayesLabHeading">What happens when a disease becomes <em>more common?</em></h3>
+          <p>Use the three sliders to change the screening example. The 1,000-person counts and positive predictive value update instantly. No model call, no hidden step.</p>
+        </div>
+        <span class="visual-count">1,000-person model</span>
+      </header>
+      <div class="bayes-lab-interior">
+        <div class="bayes-controls">
+          <label class="bayes-control" for="bayesPrevalence">
+            <span><strong>Prevalence</strong><output data-bayes-output="prevalence">1%</output></span>
+            <small>How common the disease is</small>
+            <input id="bayesPrevalence" type="range" min="0.5" max="30" step="0.5" value="1" data-bayes-slider="prevalence" />
+          </label>
+          <label class="bayes-control" for="bayesSensitivity">
+            <span><strong>Sensitivity</strong><output data-bayes-output="sensitivity">90%</output></span>
+            <small>P(test positive | disease)</small>
+            <input id="bayesSensitivity" type="range" min="50" max="100" step="1" value="90" data-bayes-slider="sensitivity" />
+          </label>
+          <label class="bayes-control" for="bayesSpecificity">
+            <span><strong>Specificity</strong><output data-bayes-output="specificity">90%</output></span>
+            <small>P(test negative | no disease)</small>
+            <input id="bayesSpecificity" type="range" min="50" max="100" step="1" value="90" data-bayes-slider="specificity" />
+          </label>
+          <button class="text-button bayes-reset" type="button" data-bayes-reset>Reset to the notes’ 1% · 90% · 90%</button>
+        </div>
+        <div class="bayes-readout">
+          <p class="kicker">Positive predictive value</p>
+          <strong class="bayes-ppv" data-bayes-ppv>${esc(formatBayesPercent(initial.positivePredictiveValue))}</strong>
+          <p class="bayes-ppv-note">of positive tests are true positives.</p>
+          <dl class="bayes-counts">
+            <div><dt>True positives</dt><dd data-bayes-count="truePositives">${Math.round(initial.truePositives)}</dd></div>
+            <div><dt>False positives</dt><dd data-bayes-count="falsePositives">${Math.round(initial.falsePositives)}</dd></div>
+            <div><dt>All positives</dt><dd data-bayes-count="positiveTests">${Math.round(initial.positiveTests)}</dd></div>
+          </dl>
+        </div>
+      </div>
+      <div class="bayes-chart-shell" data-bayes-chart-shell>${bayesChartSvg(initial, curve)}</div>
+      <p class="bayes-lab-foot">A deterministic Bayes model using the 1,000-person example in these notes. Move prevalence from 1% to 10% to see the same test become a 50% signal; the test itself has not changed.</p>
+    </section>
+  `;
+}
+
 function briefDocumentTemplate(data) {
   const brief = data.brief;
   return `
@@ -1773,6 +1870,7 @@ function briefDocumentTemplate(data) {
         ${brief.coverage?.truncated ? `<p class="inline-note">This notebook was longer than the generation window, so the brief used a selection of its source excerpts. Every citation still points to an original passage.</p>` : ""}
       </header>
       ${briefDiagramTemplate(brief.diagram)}
+      ${bayesLabTemplate(data)}
       <div class="brief-sections">${brief.sections.map(briefSectionTemplate).join("")}</div>
       ${
         brief.keyTerms?.length
@@ -1947,6 +2045,105 @@ function planDayTemplate(notebookId, day) {
   `;
 }
 
+function learningMapSvg(graph) {
+  const width = 1120;
+  const left = 28;
+  const right = width - 28;
+  const sectionWidth = 350;
+  const topicWidth = 350;
+  const topicX = right - topicWidth;
+  const top = 56;
+  const bottom = 20;
+  const sectionHeight = 52;
+  const topicHeight = 54;
+  const sectionGap = 12;
+  const topicGap = 12;
+  const sectionTotal = graph.sections.length
+    ? graph.sections.length * sectionHeight + (graph.sections.length - 1) * sectionGap
+    : 0;
+  const topicTotal = graph.topics.length * topicHeight + (graph.topics.length - 1) * topicGap;
+  const height = top + Math.max(sectionTotal, topicTotal) + bottom;
+  const sectionTop = top + (height - top - bottom - sectionTotal) / 2;
+  const topicTop = top + (height - top - bottom - topicTotal) / 2;
+  const sectionY = new Map();
+  const topicY = new Map();
+  graph.sections.forEach((section, index) => {
+    sectionY.set(section.id, sectionTop + index * (sectionHeight + sectionGap));
+  });
+  graph.topics.forEach((topic, index) => {
+    topicY.set(topic.id, topicTop + index * (topicHeight + topicGap));
+  });
+  const parts = [
+    `<text class="map-column-label" x="${left}" y="24">Study brief sections</text>`,
+    `<text class="map-column-label" x="${topicX}" y="24">Exam topics · mastery</text>`
+  ];
+  for (const edge of graph.edges) {
+    const y1 = sectionY.get(edge.from);
+    const y2 = topicY.get(edge.to);
+    if (y1 === undefined || y2 === undefined) continue;
+    const topic = graph.topics.find((item) => item.id === edge.to);
+    const x1 = left + sectionWidth;
+    const x2 = topicX;
+    const c1 = x1 + (x2 - x1) * 0.42;
+    const c2 = x1 + (x2 - x1) * 0.58;
+    parts.push(
+      `<path class="map-edge" d="M ${x1} ${(y1 + sectionHeight / 2).toFixed(1)} C ${c1.toFixed(1)} ${(y1 + sectionHeight / 2).toFixed(1)}, ${c2.toFixed(1)} ${(y2 + topicHeight / 2).toFixed(1)}, ${x2} ${(y2 + topicHeight / 2).toFixed(1)}" stroke="${topic?.color || "#9baca2"}" aria-hidden="true"></path>`
+    );
+  }
+  for (const section of graph.sections) {
+    const y = sectionY.get(section.id);
+    parts.push(`
+      <g class="map-section-node">
+        <title>${esc(section.heading)}</title>
+        <rect x="${left}" y="${y.toFixed(1)}" width="${sectionWidth}" height="${sectionHeight}" rx="4" fill="#052424"></rect>
+        <rect x="${left}" y="${y.toFixed(1)}" width="4" height="${sectionHeight}" rx="2" fill="#abff02"></rect>
+        <text class="map-section-title" x="${left + 18}" y="${(y + 23).toFixed(1)}">${esc(clip(section.heading, 42))}</text>
+        <text class="map-section-meta" x="${left + 18}" y="${(y + 39).toFixed(1)}">Study brief · cited section</text>
+      </g>
+    `);
+  }
+  for (const topic of graph.topics) {
+    const y = topicY.get(topic.id);
+    parts.push(`
+      <g class="map-topic-node">
+        <title>${esc(topic.topic)} — ${esc(topic.bandLabel)} (${esc(String(topic.percentage))}%)</title>
+        <rect x="${topicX}" y="${y.toFixed(1)}" width="${topicWidth}" height="${topicHeight}" rx="4" fill="#fbfcf7" stroke="${topic.color}" stroke-width="1.2"></rect>
+        <rect x="${topicX}" y="${y.toFixed(1)}" width="5" height="${topicHeight}" rx="2" fill="${topic.color}"></rect>
+        <text class="map-topic-title" x="${topicX + 20}" y="${(y + 23).toFixed(1)}">${esc(clip(topic.topic, 35))}</text>
+        <text class="map-topic-meta" x="${topicX + 20}" y="${(y + 40).toFixed(1)}" fill="${topic.color}">${esc(String(topic.percentage))}% · ${esc(topic.bandLabel)}</text>
+      </g>
+    `);
+  }
+  const description = `Topic map: ${graph.topics.map((topic) => `${topic.topic} ${topic.percentage}%`).join("; ")}`;
+  return `<svg class="learning-map-svg" viewBox="0 0 ${width} ${height.toFixed(0)}" role="img" aria-label="${esc(description)}">${parts.join("")}</svg>`;
+}
+
+function learningMapTemplate(data) {
+  const graph = buildLearningMap({ brief: data.brief, topicStats: data.topicStats });
+  if (graph.status !== "ready") return "";
+  const legend = ["weak", "developing", "strong"]
+    .map((key) => {
+      const band = masteryBand(key === "weak" ? 0 : key === "developing" ? 60 : 90);
+      return `<span><i style="--map-color:${band.color}"></i>${esc(band.label)}</span>`;
+    })
+    .join("");
+  return `
+    <section class="learning-map" aria-labelledby="learningMapHeading">
+      <div class="learning-map-head">
+        <div>
+          <p class="kicker">Weak-topic map · evidence links</p>
+          <h3 id="learningMapHeading">What to fix, and where it comes from.</h3>
+          <p>Right-hand nodes are your marked exam topics, coloured by mastery. A line goes to a brief section that shares a cited source chunk with that topic — a route back to the reading.</p>
+        </div>
+        <span class="visual-count">${graph.topics.length} topics · ${graph.sections.length} sections</span>
+      </div>
+      <div class="learning-map-legend">${legend}<span class="map-edge-key"><i></i>Shared evidence</span></div>
+      <div class="learning-map-scroll">${learningMapSvg(graph)}</div>
+      ${graph.edges.length ? "" : `<p class="inline-note">No shared source chunks were found between these topics and the brief sections yet.</p>`}
+    </section>
+  `;
+}
+
 function studyPlanTabTemplate(data) {
   const notebook = data.notebook;
   const plan = buildStudyPlan({
@@ -1959,6 +2156,7 @@ function studyPlanTabTemplate(data) {
     examCount: (data.exams || []).length
   });
   const hasPlan = plan.status === "ready";
+  const learningMap = learningMapTemplate(data);
   return `
     <div class="tab-head">
       <div>
@@ -2011,6 +2209,7 @@ function studyPlanTabTemplate(data) {
               <small>${plan.targetType === "weak topic" ? "Lowest marked topic first" : plan.targetType === "brief section" ? "First brief section" : plan.targetType === "strong topic" ? "Mixed practice across marked topics" : "Take a short mock to find gaps"}</small>
             </div>
           </div>
+          ${learningMap}
           ${plan.coversAllDays ? "" : `<p class="inline-note">Showing the next ${plan.shownDays} days. The exam is ${plan.examInDays} days away — come back any day for the next stretch.</p>`}
           <div class="plan-grid" aria-label="Day by day study plan">
             ${plan.days.map((day) => planDayTemplate(notebook.id, day)).join("")}
@@ -2018,6 +2217,7 @@ function studyPlanTabTemplate(data) {
           <p class="plan-footnote">Revision is evidence-led: marked topics shape the practice blocks; flashcards are scheduled separately. ${plan.flashcardCount ? `${plan.flashcardCount} cards in this notebook.` : "Generate a flashcard deck to add quick recall sessions."}</p>
         `
     }
+    ${hasPlan ? "" : learningMap}
   `;
 }
 
@@ -2241,6 +2441,54 @@ function resetButton(button, label) {
   button.textContent = label;
 }
 
+function bindBayesLab() {
+  const lab = appEl.querySelector("[data-bayes-lab]");
+  if (!lab) return;
+  const sliders = Object.fromEntries(
+    [...lab.querySelectorAll("[data-bayes-slider]")].map((input) => [input.dataset.bayesSlider, input])
+  );
+  const chartShell = lab.querySelector("[data-bayes-chart-shell]");
+  if (!sliders.prevalence || !sliders.sensitivity || !sliders.specificity || !chartShell) return;
+  function update() {
+    const values = {
+      prevalence: Number(sliders.prevalence.value),
+      sensitivity: Number(sliders.sensitivity.value),
+      specificity: Number(sliders.specificity.value)
+    };
+    const result = bayesLabResult(values);
+    const curve = bayesPpvCurve({
+      sensitivity: values.sensitivity,
+      specificity: values.specificity
+    });
+    for (const key of ["prevalence", "sensitivity", "specificity"]) {
+      const text = `${values[key]}%`;
+      const output = lab.querySelector(`[data-bayes-output="${key}"]`);
+      if (output) output.textContent = text;
+      sliders[key].setAttribute("aria-valuetext", text);
+    }
+    const ppv = lab.querySelector("[data-bayes-ppv]");
+    if (ppv) ppv.textContent = formatBayesPercent(result.positivePredictiveValue);
+    const counts = {
+      truePositives: Math.round(result.truePositives),
+      falsePositives: Math.round(result.falsePositives),
+      positiveTests: Math.round(result.positiveTests)
+    };
+    for (const [key, value] of Object.entries(counts)) {
+      const node = lab.querySelector(`[data-bayes-count="${key}"]`);
+      if (node) node.textContent = String(value);
+    }
+    chartShell.innerHTML = bayesChartSvg(result, curve);
+  }
+  for (const slider of Object.values(sliders)) slider.addEventListener("input", update);
+  lab.querySelector("[data-bayes-reset]")?.addEventListener("click", () => {
+    sliders.prevalence.value = "1";
+    sliders.sensitivity.value = "90";
+    sliders.specificity.value = "90";
+    update();
+  });
+  update();
+}
+
 function bindNotebook(data, tab) {
   const id = data.notebook.id;
   const seq = state.seq;
@@ -2439,6 +2687,8 @@ function bindNotebook(data, tab) {
       showNotebookError(error.message || "Could not delete this notebook.");
     }
   });
+
+  bindBayesLab();
 }
 
 /* ------------------------------------------------------------------ */
@@ -2840,6 +3090,31 @@ function resultBandClass(percentage) {
   return "is-low";
 }
 
+function misconceptionNoteTemplate(question) {
+  let note = "";
+  if (question.type === "mcq") {
+    if (question.correct) return "";
+    const selected = Number(question.response);
+    if (
+      Number.isInteger(selected) &&
+      selected >= 0 &&
+      selected < (question.options?.length || 0) &&
+      selected !== question.answerIndex
+    ) {
+      note = question.optionNotes?.[selected] || "";
+    }
+  } else if (question.type === "numeric") {
+    note = question.misconception || "";
+  }
+  if (!note) return "";
+  return `
+    <div class="misconception-note">
+      <span class="kicker">Misconception check</span>
+      <p>${esc(note)}</p>
+    </div>
+  `;
+}
+
 function resultQuestionTemplate(q, index) {
   const full = q.marksAwarded === q.maxMarks;
   const partial = q.marksAwarded > 0 && !full;
@@ -2877,6 +3152,7 @@ function resultQuestionTemplate(q, index) {
           <div><span>${q.type === "short" ? "Model answer" : "Correct answer"}</span><p>${esc(correctAnswer)}</p></div>
         </div>
         <div class="marker-note"><span>Marker feedback</span><p>${esc(q.feedback || (full ? "Full marks." : "Review the explanation and source below."))}</p></div>
+        ${misconceptionNoteTemplate(q)}
         <div class="result-explanation"><span class="kicker">In short</span><p>${esc(q.explanation)}</p></div>
         ${sourceRefs ? `<div class="result-sources"><span class="kicker">Where this came from</span><div class="source-ref-list">${sourceRefs}</div></div>` : ""}
       </div>

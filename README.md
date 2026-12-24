@@ -17,11 +17,12 @@ We used [Terminal Industries](https://terminal-industries.com/) (Awwwards SOTD/S
 - Create a notebook from up to five PDF, PPTX, DOCX, TXT or Markdown files (15 MB each).
 - Extract text with a stable locator for every block: `p. 3` for PDF pages, `slide 4` for slides, `part 2` for documents/text. PowerPoint parsing reads only actual text runs, not slide layout/effect XML.
 - Generate a cited study brief with sections, bullet points, optional LaTeX formulas, key terms and one source-grounded **visual note**. A LangGraph visual router chooses between **process flow**, **side-by-side comparison**, **numeric plot** (bar/line/scatter SVG) and **interactive 3D preset** (atom, solar system, cell, volcano), then validates and repairs the spec.
-- Get a **study calendar** built from the exam date, daily minutes, brief sections, marked topic performance and cards due. The plan is deterministic and needs no model call; it splits daily time into two focused blocks (or one under 30 minutes) covering brief study, weak-topic drills, recall and timed exams. Existing notebooks can set their exam date and daily minutes in the Study plan tab.
+- On a Bayes/screening brief, explore a live **interactive model**: move prevalence, sensitivity and specificity sliders and watch PPV, true positives, false positives and the PPV curve update instantly. It is deterministic client-side maths, not a model call.
+- Get a **study calendar** built from the exam date, daily minutes, brief sections, marked topic performance and cards due. The plan is deterministic and needs no model call; it splits daily time into two focused blocks (or one under 30 minutes) covering brief study, weak-topic drills, recall and timed exams. Existing notebooks can set their exam date and daily minutes in the Study plan tab. After a marked exam, the same tab shows a **weak-topic evidence map**: topic nodes coloured by mastery, linked to brief sections that share their source evidence.
 - Generate a **flashcard deck** of 6–16 source-grounded cards, each with a question, answer, optional hint/topic and citations. Reviewing is offline: `Again` returns a card in 10 minutes, `Got it` schedules 1 day → 3 days → increasingly longer intervals. A seeded 10-card deck makes the feature try-able without an API key.
-- Generate a timed mock exam with an exact mix of multiple-choice, calculation and written-answer questions. Every question prompt is standalone: it must restate the scenario, data and numbers rather than telling the learner to look at “Example 2” or “the slide”.
+- Generate a timed mock exam with an exact mix of multiple-choice, calculation and written-answer questions. Every question prompt is standalone: it must restate the scenario, data and numbers rather than telling the learner to look at “Example 2” or “the slide”. New exams also carry misconception metadata: four option notes per MCQ (why the correct option is right and why each wrong option is tempting) and one misconception note per numeric question.
 - Sit the exam without seeing the answer key. Answers are saved locally as you go; the countdown uses an end timestamp, so reloading does not reset the time.
-- Submit an exam and get a mark out of the total, a percentage, per-topic breakdown, per-question feedback, the expected answer, an **In short** explanation and a compact file/page citation behind it.
+- Submit an exam and get a mark out of the total, a percentage, per-topic breakdown, per-question feedback, the expected answer, an **In short** explanation and a compact file/page citation behind it. A wrong MCQ shows a **Misconception check** for the option the learner chose; numeric questions show their common-trap note.
 - Written answers are marked against the question's rubric by the AI marker. Multiple-choice and numeric answers are scored deterministically, so they do not need an AI call.
 - Retake from a result with fresh questions; previous prompts are passed back to the generator to avoid repeats.
 - Reset the sample notebook. Uploaded notebooks can be deleted from the notebook header (including extracted text, flashcards, study-plan settings, exams and attempts).
@@ -120,6 +121,8 @@ To start over, delete `marked/data/notebooks/` and restart; the sample notebook 
 
 The **Study plan** tab is a deterministic calendar, not another AI generation call. It takes the notebook's exam date, daily minutes, brief section headings, per-topic marks from past attempts and the cards currently due. `public/study-plan.mjs` turns those inputs into dated day cards: early days study brief sections, middle days drill weak topics, later days review misses, and the exam day is a timed mock. Weak topics come from aggregating every marked answer; topics below 85% are treated as weak, so a 100% topic is not mislabelled as a gap. If there are no attempts yet, the plan suggests a diagnostic mock; if there are no weak topics, it uses mixed practice. The planner covers the next 30 days or the full range through the exam, whichever is shorter, and clearly says when only a stretch is shown. Changing the two inputs calls a tiny JSON endpoint and rebuilds the plan immediately. The sample already has an exam date and 30 minutes/day, so its calendar is available offline.
 
+Above the calendar, a **weak-topic evidence map** appears once there is a marked attempt. `public/learning-map.mjs` colours exam-topic nodes by mastery (weak below 50%, getting there below 85%, strong at 85%+) and links each topic to brief sections that share a cited source chunk. That makes the map a traceable knowledge-map slice — topics, evidence sections and mastery — rather than an AI-invented prerequisite ontology. It is deterministic and has no model call.
+
 The **Flashcards** tab generates a deck from the same cited source map. `generateFlashcards` asks for a compact retrieval-practice deck and validates count, front/back length, duplicate questions and exact `sourceIds`. The browser shows one due card at a time: it reveals the answer only on demand, offers an optional hint, and accepts **Again** (back in 10 minutes) or **Got it** (1 day → 3 days → longer, capped at 90 days). Review state is stored on each card in the notebook JSON, so it survives a reload. A deck can be browsed and regenerated; regenerating resets its schedule after confirmation. The seeded sample has 10 hand-authored cards so the complete reveal-and-rate flow works without an AI key. If AI is offline, an existing deck can still be reviewed.
 
 ![The exam player](docs/screenshots/exam.png)
@@ -135,6 +138,18 @@ The **Flashcards** tab generates a deck from the same cited source map. `generat
 ![A deterministic study calendar shaped by marked topics and due cards](docs/screenshots/study-calendar.png)
 
 ![A source-grounded flashcard due for retrieval practice](docs/screenshots/flashcards.png)
+
+![Misconception feedback on a wrong MCQ and a missed numeric question](docs/screenshots/misconception-feedback.png)
+
+![The interactive Bayes prevalence lab](docs/screenshots/bayes-lab.png)
+
+### Misconception-aware feedback
+
+New exam requests ask for one extra layer in the answer-key material. Every **MCQ** must return `optionNotes`, exactly four short strings aligned to the options: why the correct option is right, and the misconception or slip that makes each wrong option tempting. Every **numeric** question must return `misconception`, one short sentence naming the typical wrong approach. `validateExamQuestions(..., { requireMisconceptions: true })` enforces both shapes during generation, so a malformed exam still gets the normal correction attempt. The fields remain in the stored question and result payload but never reach the pre-submission exam view. On the result page, a wrong MCQ displays the note for the option actually selected, and numeric questions display their common-trap note. Older exams and saved attempts simply omit these blocks. The seeded sample exam includes handwritten notes for its six MCQs and four numeric questions.
+
+### The interactive Bayes lab
+
+The sample **Bayes' theorem, plainly** brief includes a live screening model between its visual note and its reading sections. It appears only when the notebook's source text covers prevalence, sensitivity, specificity and Bayes/posterior/PPV (`supportsBayesLab`). Three sliders control prevalence, sensitivity and specificity. `public/bayes-lab.mjs` computes the 1,000-person table and PPV from Bayes' rule; the chart and readout update on every input event. At 1% prevalence, 90% sensitivity and 90% specificity it shows 9 true positives, 99 false positives and 8.3% PPV; moving prevalence to 10% shows 90 and 90, and a 50% PPV. This is deterministic client-side maths: no model call, no LangGraph node and no hidden generated code. A reset button returns to the notes' 1% / 90% / 90% example.
 
 ### Why diagrams are structured, not AI bitmaps
 
@@ -195,12 +210,14 @@ marked/
 │  ├─ index.html           app shell, header/footer, source dialog
 │  ├─ app.js               hash router + views: home, notebook, brief, cards, plan, exam, result
 │  ├─ study-plan.mjs       deterministic exam-date + minutes study planner
+│  ├─ learning-map.mjs     weak-topic → evidence-section map model
+│  ├─ bayes-lab.mjs        deterministic Bayes prevalence lab maths
 │  ├─ styles.css           structural responsive styles, KaTeX styling
 │  ├─ terminal.css         Terminal Industries-inspired visual system
 │  ├─ fonts/               self-hosted Inter Tight, Geist Mono + licences
 │  └─ vendor/three/        locally vendored Three.js module for 3D presets
 ├─ seed/demo-notebook.json hand-authored sample notebook + 10-card sample deck
-├─ tests/                 28 node:test checks + synthetic fixtures
+├─ tests/                 31 node:test checks + synthetic fixtures
 ├─ docs/screenshots/       screenshots from the working local app
 ├─ .env.example
 └─ package.json
@@ -237,7 +254,7 @@ Run:
 pnpm test
 ```
 
-The last run: **28 tests passed, 0 failed** (Node 24.22.3). They cover:
+The last run: **31 tests passed, 0 failed** (Node 24.22.3). They cover:
 
 - deterministic MCQ and numeric grading, tolerance handling, blank answers, weighted marks and total/percentage arithmetic;
 - rubric-marker invocation, partial credit and blank-written-answer behaviour;
@@ -247,6 +264,7 @@ The last run: **28 tests passed, 0 failed** (Node 24.22.3). They cover:
 - the deterministic fallback visual, plus the LangGraph visual router's repair path and fallback from a failing 3D route using an injected fake model;
 - the deterministic study planner (exam-day inclusion, two-block minutes, weak-topic priority, high-score exclusion and the 30-day cap);
 - flashcard validation, the sample deck, due counts and the `again` / `got` interval schedule;
+- required MCQ `optionNotes` and numeric `misconception` fields, the seeded misconception notes, the topic-to-evidence knowledge map and the Bayes lab's exact examples (9 true positives, 99 false positives, 8.3% → 50% PPV);
 - local notebook persistence and the sample's internal citation consistency.
 
 Manual/integration checks against the running app:
@@ -266,6 +284,9 @@ Manual/integration checks against the running app:
 - Visual renderer QA: a handcrafted bar plot, line plot and all four 3D presets rendered in Chrome without console errors or horizontal page overflow; the 3D stage handled drag and keyboard rotation (the test marker moved), and the mobile previews of plot and atom were checked at 390 px. The 3D builder uses only validated slots and the three.js module is served locally.
 - Study calendar QA: on the sample, changing exam date to 31 Dec and daily time to 45 minutes returned 200 and the UI rebuilt an 8-day plan ending on the exam day. After marking the sample 13/14, the topic aggregator identified **Conditional direction** at 0% as the focus, while 100%-scoring topics were not labelled weak. The plan was checked at 320–2560 px with zero horizontal page overflow.
 - Flashcards QA: the live model generated a 10-card cited deck for the sample in about 4.2 s. In the browser, **Show answer** revealed the answer and rating buttons; **Got it** persisted a 1-day interval and advanced to the next due card; **Again** persisted a 10-minute interval and advanced. All widths 320–2560 px had zero horizontal page overflow and no console errors.
+- Misconception QA: a live 5-question exam generation with misconception fields required succeeded in about 7.8 s; both MCQs had four option notes and the numeric question had a misconception. On a graded sample result with two wrong answers, the result page showed the two correct **Misconception check** blocks. A wrong MCQ and a missed numeric question both displayed their seeded notes.
+- Evidence-map QA: after the sample was marked 11/14 with two wrong answers, the planner showed 9 topic nodes, 3 brief-section nodes and 10 shared-evidence links, with weak nodes in orange and strong nodes in green. The map and calendar had zero horizontal page overflow at 1440 px; the full calendar was also checked at 320–2560 px.
+- Bayes-lab QA: the lab appeared between the sample visual note and sections. Its initial state showed 9 true positives, 99 false positives, 108 positives and 8.3% PPV; moving the prevalence slider from 1% to 10% updated to 90, 90, 180 and 50% PPV without a network call or model step. The view had no console errors and no page overflow.
 - Without credentials: health shows `enabled:false`, the header says Preview mode, generation is disabled in the UI, API generation returns 503, and the sample exam remains startable.
 
 This is a functional prototype evaluation, not a learning-outcome study. No claims are made about retention gains.
@@ -275,10 +296,11 @@ This is a functional prototype evaluation, not a learning-outcome study. No clai
 These were considered in [the plan](../DIRECTION_PLAN.md) and left out of the approved first build:
 
 - OCR for scanned PDFs or photographed notes (text-based PDFs, PPTX, DOCX and text only);
-- generated interactive 2D widgets or drag-to-match questions; the study calendar is deterministic rather than an adaptive AI coach, and does not sync to an external calendar or send reminders;
+- a general interactive-lesson generator or drag-to-match questions. The single Bayes lab is deterministic and purpose-built; the study calendar is deterministic rather than an adaptive AI coach, and does not sync to an external calendar or send reminders;
+- a full prerequisite ontology or generative knowledge graph. The learning map is an evidence-linked weak-topic slice, not autogenerated prerequisite claims;
 - AI-generated bitmap illustrations or arbitrary generated SVG/HTML/JS. Visual notes are limited to validated flow, compare, plot and scene3d specs; 3D uses fixed preset scene builders, not model-written Three.js code;
 - audio/podcast, voice quiz, animated whiteboard or video;
-- Arbitrary 3D mini-apps, Python/Blender simulation sandboxes, physics simulations or arbitrary code execution beyond the four preset 3D study models;
+- arbitrary 3D mini-apps, Python/Blender sandboxes, a general physics simulation engine or arbitrary code execution beyond the four preset 3D study models and the one Bayes lab;
 - Docker containers, per-user cloud environments, accounts, sync, a database or queues.
 
 Some of these are realistic next steps once the core is validated. The main next step is a small learner pilot that tests whether the brief/exam loop improves delayed recall, rather than adding more output types.

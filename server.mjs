@@ -251,7 +251,8 @@ function topicPerformance(notebook) {
             marksEarned: 0,
             marksPossible: 0,
             answers: 0,
-            correctAnswers: 0
+            correctAnswers: 0,
+            sourceIds: new Set()
           });
         }
         const entry = stats.get(topic);
@@ -259,12 +260,14 @@ function topicPerformance(notebook) {
         entry.marksPossible += Number(answer.maxMarks) || Number(question.marks) || 0;
         entry.answers += 1;
         if (answer.correct) entry.correctAnswers += 1;
+        for (const sourceId of question.sourceIds || []) entry.sourceIds.add(sourceId);
       }
     }
   }
   return [...stats.values()]
-    .map((entry) => ({
+    .map(({ sourceIds, ...entry }) => ({
       ...entry,
+      sourceIds: [...sourceIds],
       percentage: entry.marksPossible
         ? Math.round((entry.marksEarned / entry.marksPossible) * 1000) / 10
         : 0
