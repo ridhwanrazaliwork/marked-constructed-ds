@@ -1,0 +1,461 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import {
+  buildResponsesUrl,
+  externalReferenceMatch,
+  fallbackVisualSpec,
+  getAiConfig,
+  makeSourceDigest,
+  questionQuotas,
+  runVisualRouter,
+  stripSourceMarkersDeep,
+  validateBrief,
+  validateDiagram,
+  validateExamQuestions
+} from "../lib/ai.mjs";
+
+const sources = [
+  { id: "s1", locator: "p. 1", fileName: "notes.pdf", text: "A prior is a probability before evidence." },
+  { id: "s2", locator: "p. 2", fileName: "notes.pdf", text: "A likelihood is the probability of evidence if a hypothesis is true." },
+  { id: "s3", locator: "p. 3", fileName: "notes.pdf", text: "The posterior updates the prior after evidence." }
+];
+
+function goodQuestion(type, topic, answerIndex = 0) {
+  const base = {
+    type,
+    topic,
+    prompt: `A clear and specific ${type} question about ${topic} with enough detail to answer?`,
+    explanation: "The supplied source gives the idea directly and explains why this answer follows.",
+    sourceIds: ["s1"]
+  };
+  if (type === "mcq") {
+    return { ...base, options: ["Correct option", "Plausible but wrong", "Also wrong", "Wrong again"], answerIndex };
+  }
+  if (type === "numeric") {
+    return { ...base, answer: 0.25, tolerance: 0.01, unit: "" };
+  }
+  return { ...base, modelAnswer: "A concise full-credit model answer.", rubric: ["Names the key idea", "Explains the link"] };
+}
+
+test("Azure config and Responses URL accept common endpoint shapes", () => {
+  const config = getAiConfig({
+    AZURE_OPENAI_ENDPOINT: "https://example.openai.azure.com/openai/v1",
+    AZURE_OPENAI_API_KEY: "not-a-real-key",
+    AZURE_OPENAI_DEPLOYMENT: "gpt-5.4-mini"
+  });
+  assert.equal(config.enabled, true);
+  assert.equal(config.model, "gpt-5.4-mini");
+  assert.equal(buildResponsesUrl(config.endpoint), "https://example.openai.azure.com/openai/v1/responses");
+  assert.equal(
+    buildResponsesUrl("https://example.openai.azure.com/"),
+    "https://example.openai.azure.com/openai/v1/responses"
+  );
+  assert.equal(getAiConfig({}).enabled, false);
+});
+
+test("source digest keeps ids and reports truncation", () => {
+  const small = makeSourceDigest(sources, 5000);
+  assert.equal(small.truncated, false);
+  assert.deepEqual(small.includedIds, ["s1", "s2", "s3"]);
+  assert.match(small.text, /\[s1\]/);
+  const large = makeSourceDigest(
+    sources.map((source) => ({ ...source, text: "word ".repeat(2000) })),
+    1800
+  );
+  assert.equal(large.truncated, true);
+  assert.ok(large.includedIds.length >= 1);
+});
+
+test("a valid study brief passes and the seed brief is valid", async () => {
+  const seed = JSON.parse(
+    await readFile(new URL("../seed/demo-notebook.json", import.meta.url), "utf8")
+  );
+  const checked = validateBrief(seed.brief, seed.sources);
+  assert.equal(checked.sections.length, 3);
+  assert.equal(checked.sections[0].heading, "The update rule");
+  assert.equal(checked.keyTerms.length, 6);
+  assert.equal(checked.diagram.type, "flow");
+  assert.equal(checked.diagram.steps.length, 4);
+
+  const brief = validateBrief(
+    {
+      overview: "This is a short but complete overview of the source material for revision.",
+      sections: [
+        {
+          heading: "One",
+          summary: "A paragraph that clearly summarises the important source idea in enough detail.",
+          bullets: ["A useful bullet from the source"],
+          formula: null,
+          sourceIds: ["s1"]
+        },
+        {
+          heading: "Two",
+          summary: "Another paragraph that explains a different idea from the supplied source extracts.",
+          bullets: ["A second useful bullet", "Another useful idea"],
+          formula: "P(H \\mid E)",
+          sourceIds: ["s2", "s3"]
+        }
+      ],
+      keyTerms: [{ term: "Prior", definition: "A probability before evidence arrives.", sourceIds: ["s1"] }]
+    },
+    sources
+  );
+  assert.equal(brief.sections.length, 2);
+});
+
+test("study brief diagrams are validated, optional for old briefs, and support compare", async () => {
+  const seed = JSON.parse(
+    await readFile(new URL("../seed/demo-notebook.json", import.meta.url), "utf8")
+  );
+  const compare = structuredClone(seed.brief);
+  compare.diagram = {
+    type: "compare",
+    title: "Sensitivity versus positive predictive value",
+    caption: "Both look like probabilities about a test, but they condition on different things.",
+    columns: [
+      { heading: "Sensitivity", items: ["Conditions on having the disease.", "Measures P(test positive | disease)."], sourceIds: ["s2"] },
+      { heading: "Positive predictive value", items: ["Conditions on testing positive.", "Depends on prevalence as well as the test."], sourceIds: ["s3"] }
+    ]
+  };
+  const checked = validateBrief(compare, seed.sources, { requireDiagram: true });
+  assert.equal(checked.diagram.type, "compare");
+  assert.equal(checked.diagram.columns.length, 2);
+
+  const missing = structuredClone(seed.brief);
+  delete missing.diagram;
+  assert.throws(
+    () => validateBrief(missing, seed.sources, { requireDiagram: true }),
+    /visual diagram/
+  );
+
+  const inventedCitation = structuredClone(seed.brief);
+  inventedCitation.diagram.steps[0].sourceIds = ["s99"];
+  assert.throws(
+    () => validateBrief(inventedCitation, seed.sources, { requireDiagram: true }),
+    /invalid source id/
+  );
+});
+
+test("study brief with an invented source id is rejected", () => {
+  assert.throws(
+    () =>
+      validateBrief(
+        {
+          overview: "This is a short but complete overview of the source material for revision.",
+          sections: [
+            {
+              heading: "One",
+              summary: "A paragraph that summarises an important idea from the supplied source.",
+              bullets: ["A useful bullet"],
+              formula: null,
+              sourceIds: ["s99"]
+            },
+            {
+              heading: "Two",
+              summary: "Another paragraph that summarises a different idea from the source extracts.",
+              bullets: ["Another bullet"],
+              formula: null,
+              sourceIds: ["s2"]
+            }
+          ]
+        },
+        sources
+      ),
+    /invalid source id/
+  );
+});
+
+test("exam validation enforces exact type quotas, marks and citations", () => {
+  assert.deepEqual(questionQuotas(5), { mcq: 2, numeric: 1, short: 2 });
+  assert.deepEqual(questionQuotas(10), { mcq: 4, numeric: 3, short: 3 });
+  const raw = {
+    questions: [
+      goodQuestion("mcq", "Prior", 0),
+      goodQuestion("mcq", "Likelihood", 1),
+      goodQuestion("numeric", "Posterior", 0),
+      goodQuestion("short", "Prior", 0),
+      goodQuestion("short", "Likelihood", 0)
+    ]
+  };
+  const checked = validateExamQuestions(raw, sources, { count: 5 });
+  assert.equal(checked.length, 5);
+  assert.deepEqual(checked.map((question) => question.marks), [1, 1, 2, 3, 3]);
+  assert.deepEqual(checked.map((question) => question.id), ["q1", "q2", "q3", "q4", "q5"]);
+
+  const badCitation = structuredClone(raw);
+  badCitation.questions[0].sourceIds = ["s7"];
+  assert.throws(
+    () => validateExamQuestions(badCitation, sources, { count: 5 }),
+    /invalid source id/
+  );
+
+  const badQuota = structuredClone(raw);
+  badQuota.questions[4].type = "mcq";
+  assert.throws(
+    () => validateExamQuestions(badQuota, sources, { count: 5 }),
+    /MCQ|mcq|quota|Expected/
+  );
+
+  const repeated = structuredClone(raw);
+  repeated.questions[0].prompt = repeated.questions[1].prompt;
+  assert.throws(
+    () => validateExamQuestions(repeated, sources, { count: 5 }),
+    /repeats a previous prompt/
+  );
+
+  const previous = structuredClone(raw);
+  assert.throws(
+    () => validateExamQuestions(previous, sources, { count: 5, avoidPrompts: [raw.questions[0].prompt] }),
+    /repeats a previous prompt/
+  );
+});
+
+test("exam prompts must be self-contained and not point back to notes or examples", () => {
+  const makeExam = () => ({
+    questions: [
+      goodQuestion("mcq", "Prior", 0),
+      goodQuestion("mcq", "Likelihood", 1),
+      goodQuestion("numeric", "Posterior", 0),
+      goodQuestion("short", "Prior", 0),
+      goodQuestion("short", "Likelihood", 0)
+    ]
+  });
+
+  const reportExample = makeExam();
+  reportExample.questions[2].prompt =
+    "In Example 2, how many points are in the new Cluster 1 after the reassignment shown? Give your answer as an integer.";
+  assert.throws(
+    () => validateExamQuestions(reportExample, sources, { count: 5 }),
+    /not self-contained/
+  );
+
+  const slideReference = makeExam();
+  slideReference.questions[0].prompt =
+    "According to the slide, which of the following choices best describes the prior probability?";
+  assert.throws(
+    () => validateExamQuestions(slideReference, sources, { count: 5 }),
+    /not self-contained/
+  );
+
+  const standalone = makeExam();
+  standalone.questions[2].prompt =
+    "A group of 1,000 people has 10 with a disease; 9 of those 10 test positive. How many true positives are there? Give your answer as an integer.";
+  const checked = validateExamQuestions(standalone, sources, { count: 5 });
+  assert.match(checked[2].prompt, /1,000 people/);
+
+  assert.equal(externalReferenceMatch("How does a node split in a decision tree?"), null);
+  assert.match(
+    externalReferenceMatch("What happens to the value shown in the diagram?"),
+    /shown|diagram/i
+  );
+  assert.match(
+    externalReferenceMatch("What is the objective of K-means described in these notes?"),
+    /notes/i
+  );
+  assert.match(
+    externalReferenceMatch("What should happen next according to the notes?"),
+    /notes/i
+  );
+  assert.match(
+    externalReferenceMatch("What do the notes imply about the next centroid update?"),
+    /notes/i
+  );
+  assert.deepEqual(
+    stripSourceMarkersDeep({
+      prompt: "What is the updated centroid [s1] of these points? [s2, s3]",
+      sourceIds: ["s1"]
+    }),
+    { prompt: "What is the updated centroid of these points?", sourceIds: ["s1"] }
+  );
+});
+
+test("plot visual specs validate numbers, chart shape and citations", () => {
+  const valid = {
+    type: "plot",
+    chart: "scatter",
+    title: "Sepal length against petal length",
+    caption: "The two labelled species occupy different regions of the measured plane.",
+    xLabel: "Petal length (cm)",
+    yLabel: "Sepal length (cm)",
+    series: [
+      { label: "Setosa", points: [{ x: 1.4, y: 5.1 }, { x: 1.5, y: 4.9 }, { x: 1.6, y: 5.2 }] },
+      { label: "Versicolor", points: [{ x: 4.2, y: 5.9 }, { x: 4.5, y: 6.1 }] }
+    ],
+    guides: [{ label: "Boundary", from: [1.8, 5], to: [4, 6.4] }],
+    sourceIds: ["s1"]
+  };
+  const checked = validateDiagram(valid, new Set(["s1", "s2"]));
+  assert.equal(checked.type, "plot");
+  assert.equal(checked.chart, "scatter");
+  assert.equal(checked.series.length, 2);
+  assert.deepEqual(checked.guides[0].from, [1.8, 5]);
+
+  const bar = validateDiagram(
+    {
+      type: "plot",
+      chart: "bar",
+      title: "Diagnoses by test result",
+      caption: "A bar chart of the four counts reported in the excerpt.",
+      xLabel: "Test group",
+      yLabel: "People",
+      bars: [
+        { label: "True positive", value: 9 },
+        { label: "False negative", value: 1 },
+        { label: "False positive", value: 99 },
+        { label: "True negative", value: 891 }
+      ],
+      sourceIds: ["s1"]
+    },
+    new Set(["s1"])
+  );
+  assert.equal(bar.bars.length, 4);
+
+  const badCitation = structuredClone(valid);
+  badCitation.sourceIds = ["s9"];
+  assert.throws(() => validateDiagram(badCitation, new Set(["s1"])), /invalid source id/);
+
+  const badPoint = structuredClone(valid);
+  badPoint.series[0].points[0].x = Number.NaN;
+  assert.throws(() => validateDiagram(badPoint, new Set(["s1"])), /finite x and y/);
+
+  const tooFewBars = structuredClone(bar);
+  tooFewBars.bars = [{ label: "Only one", value: 1 }];
+  assert.throws(() => validateDiagram(tooFewBars, new Set(["s1"])), /2–8 bars/);
+});
+
+test("3D visual specs validate presets, slots, parameters and citations", () => {
+  const valid = {
+    type: "scene3d",
+    preset: "solar-system",
+    title: "Planets around the Sun",
+    caption: "A schematic orbit view with three labelled planets and the central star.",
+    params: { planetCount: 3 },
+    labels: [
+      { slot: "star", label: "Sun", detail: "The central star.", sourceIds: ["s1"] },
+      { slot: "planet_3", label: "Outer planet", sourceIds: ["s2"] },
+      { slot: "orbit_2", label: "Orbit", detail: "A repeating path around the star.", sourceIds: ["s2"] }
+    ]
+  };
+  const checked = validateDiagram(valid, new Set(["s1", "s2"]));
+  assert.equal(checked.type, "scene3d");
+  assert.equal(checked.preset, "solar_system");
+  assert.equal(checked.params.planetCount, 3);
+  assert.equal(checked.labels.length, 3);
+
+  const atom = validateDiagram(
+    {
+      type: "scene3d",
+      preset: "atom",
+      title: "A lithium atom",
+      caption: "A schematic view of the nucleus, two electron shells and their electrons.",
+      params: { electronCount: 3 },
+      labels: [
+        { slot: "nucleus", label: "Nucleus", detail: "The dense centre.", sourceIds: ["s1"] },
+        { slot: "electron", label: "Electron", detail: "Occupies a shell.", sourceIds: ["s1"] },
+        { slot: "shell", label: "Electron shell", detail: "A region around the nucleus.", sourceIds: ["s1"] }
+      ]
+    },
+    new Set(["s1"])
+  );
+  assert.equal(atom.params.electronCount, 3);
+
+  const badSlot = structuredClone(valid);
+  badSlot.labels[1].slot = "black_hole";
+  assert.throws(() => validateDiagram(badSlot, new Set(["s1", "s2"])), /unique solar_system slot/);
+
+  const badPlanet = structuredClone(valid);
+  badPlanet.params.planetCount = 2;
+  assert.throws(() => validateDiagram(badPlanet, new Set(["s1", "s2"])), /exceeds planetCount/);
+
+  const badCitation = structuredClone(valid);
+  badCitation.labels[0].sourceIds = ["s99"];
+  assert.throws(() => validateDiagram(badCitation, new Set(["s1", "s2"])), /invalid source id/);
+
+  const badParam = structuredClone(atom);
+  badParam.params.electrons = 3;
+  assert.throws(() => validateDiagram(badParam, new Set(["s1"])), /does not support param/);
+});
+
+test("fallback visual uses only cited brief sections", () => {
+  const brief = {
+    sections: [
+      { heading: "Prior", summary: "A prior is the probability before evidence arrives.", bullets: ["First point."], sourceIds: ["s1"] },
+      { heading: "Likelihood", summary: "A likelihood is the evidence probability if the hypothesis is true.", bullets: ["Second point."], sourceIds: ["s2"] },
+      { heading: "Posterior", summary: "The posterior is the updated probability after evidence.", bullets: ["Third point."], sourceIds: ["s1"] }
+    ]
+  };
+  const fallback = fallbackVisualSpec({ brief, validIds: new Set(["s1", "s2"]) });
+  assert.equal(fallback.type, "flow");
+  assert.equal(fallback.steps.length, 3);
+  assert.match(fallback.steps[0].detail, /probability before evidence/);
+
+  const two = fallbackVisualSpec({ brief: { sections: brief.sections.slice(0, 2) }, validIds: new Set(["s1", "s2"]) });
+  assert.equal(two.type, "compare");
+  assert.equal(two.columns.length, 2);
+  assert.ok(two.columns.every((column) => column.items.length >= 2));
+});
+
+test("LangGraph visual router repairs an invalid plot and falls back when 3D keeps failing", async () => {
+  const brief = {
+    overview: "A summary of three connected ideas from the notes.",
+    sections: [
+      { heading: "Prior", summary: "A prior is the probability before evidence arrives.", bullets: ["A prior comes first."], sourceIds: ["s1"] },
+      { heading: "Likelihood", summary: "A likelihood is the evidence probability if the hypothesis is true.", bullets: ["A likelihood weighs the evidence."], sourceIds: ["s2"] },
+      { heading: "Posterior", summary: "The posterior is the updated probability after evidence.", bullets: ["The posterior comes last."], sourceIds: ["s1"] }
+    ]
+  };
+  const validPlot = {
+    type: "plot",
+    chart: "bar",
+    title: "Evidence counts",
+    caption: "The counts reported in the source material.",
+    xLabel: "Group",
+    yLabel: "Count",
+    bars: [{ label: "First", value: 3 }, { label: "Second", value: 5 }],
+    sourceIds: ["s1"]
+  };
+  let plotCalls = 0;
+  const repaired = await runVisualRouter({
+    title: "Test notebook",
+    subject: "Testing",
+    brief,
+    sources,
+    callModel: async ({ instructions }) => {
+      if (instructions.includes("visual-format router")) {
+        return { text: '{"kind":"plot","reason":"The brief contains counts."}' };
+      }
+      if (instructions.includes("Create a PLOT:")) {
+        plotCalls += 1;
+        return { text: plotCalls === 1 ? '{"type":"plot","title":"Bad"}' : JSON.stringify(validPlot) };
+      }
+      throw new Error("Unexpected model request in plot router test.");
+    }
+  });
+  assert.equal(repaired.visual.type, "plot");
+  assert.equal(plotCalls, 2);
+  assert.equal(repaired.visualMeta.fallbackUsed, false);
+  assert.equal(repaired.visualMeta.attempts, 2);
+  assert.equal(repaired.visualMeta.primaryKind, "plot");
+
+  let failedCalls = 0;
+  const failed = await runVisualRouter({
+    title: "Test notebook",
+    subject: "Testing",
+    brief,
+    sources,
+    callModel: async ({ instructions }) => {
+      if (instructions.includes("visual-format router")) {
+        return { text: '{"kind":"scene3d","reason":"A structure seems useful."}' };
+      }
+      failedCalls += 1;
+      return { text: '{"type":"plot","title":"Wrong kind"}' };
+    }
+  });
+  assert.equal(failed.visual.type, "flow");
+  assert.equal(failed.visualMeta.fallbackUsed, true);
+  assert.equal(failed.visualMeta.attempts, 4);
+  assert.equal(failedCalls, 4);
+  assert.equal(failed.visual.steps.length, 3);
+  assert.ok(failed.visual.steps.every((step) => step.sourceIds.length >= 1));
+});

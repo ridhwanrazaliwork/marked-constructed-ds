@@ -1,0 +1,271 @@
+# Marked
+
+**Upload your notes → get a cited study brief → sit a marked mock exam → see exactly where each mark came from.**
+
+Marked is a working, local-first web app built for ConstructEd 2026. It is the upload-first pivot approved in [the direction plan](../DIRECTION_PLAN.md); the older `three-straight` prototype application code was left unchanged.
+
+![Marked home page](docs/screenshots/home.png)
+
+## Design direction
+
+The current interface is a deliberate **Terminal Industries-inspired** editorial/industrial system: deep petrol ink (`#052424`) on an off-white hairline grid, one lime accent (`#abff02`) used as punctuation, tight wide grotesk display type, small uppercase mono labels, and a floating glass navigation bar. The home hero and the method band are full-bleed dark petrol; the result hero turns the mark itself into the loudest object on the page. The visual-note panel is the same dark/lime language so the AI-native pieces feel like part of the product, not bolted-on widgets.
+
+We used [Terminal Industries](https://terminal-industries.com/) (Awwwards SOTD/SOTM, September 2025; [award page](https://www.awwwards.com/sites/terminal-industries)) as a reference for composition, rhythm and restraint — not as a layout or asset to copy. Typography is self-hosted: **Inter Tight** for display/body and **Geist Mono** for labels. Both are served from `public/fonts/` with their licence files; no CDN font request is made.
+
+## What works now
+
+- Create a notebook from up to five PDF, PPTX, DOCX, TXT or Markdown files (15 MB each).
+- Extract text with a stable locator for every block: `p. 3` for PDF pages, `slide 4` for slides, `part 2` for documents/text. PowerPoint parsing reads only actual text runs, not slide layout/effect XML.
+- Generate a cited study brief with sections, bullet points, optional LaTeX formulas, key terms and one source-grounded **visual note**. A LangGraph visual router chooses between **process flow**, **side-by-side comparison**, **numeric plot** (bar/line/scatter SVG) and **interactive 3D preset** (atom, solar system, cell, volcano), then validates and repairs the spec.
+- Generate a timed mock exam with an exact mix of multiple-choice, calculation and written-answer questions. Every question prompt is standalone: it must restate the scenario, data and numbers rather than telling the learner to look at “Example 2” or “the slide”.
+- Sit the exam without seeing the answer key. Answers are saved locally as you go; the countdown uses an end timestamp, so reloading does not reset the time.
+- Submit an exam and get a mark out of the total, a percentage, per-topic breakdown, per-question feedback, the expected answer, an **In short** explanation and a compact file/page citation behind it.
+- Written answers are marked against the question's rubric by the AI marker. Multiple-choice and numeric answers are scored deterministically, so they do not need an AI call.
+- Retake from a result with fresh questions; previous prompts are passed back to the generator to avoid repeats.
+- Reset the sample notebook. Uploaded notebooks can be deleted from the notebook header (including extracted text, exams and attempts).
+- Open citations while reading the brief. For uploaded PDFs the dialog shows the **original page image**, with the raw extracted text tucked into a closed “View extracted text” disclosure as an audit fallback.
+- Responsive layout: the page shell scales with the display (up to 1980 px wide) instead of sitting in a fixed 1120 px column; the exam player widens its question column while keeping the answer map beside it. Horizontal overflow was checked at 320, 390, 768, 1024, 1440, 1920, 2560 and 3440 px.
+
+The app has a deliberately small scope. It does not attempt a 3D app generator, video production, voice whiteboard, Docker runtime or per-user cloud environment. See [What is deliberately not here](#what-is-deliberately-not-here).
+
+![A generated study brief](docs/screenshots/study-brief.png)
+
+## Run it
+
+### This Windows machine
+
+1. Open the `marked` folder.
+2. Double-click `start-marked.cmd`. It opens <http://127.0.0.1:4180> in your default browser. If the server is already running, it just opens the app; otherwise it starts the server and waits for it to answer.
+3. Leave the terminal window open while you use Marked. Press `Ctrl+C` or close that window to stop the server.
+
+`run-marked.ps1` is the script behind the `.cmd`. It finds Node on `PATH` first, then falls back to this workspace's preinstalled Node runtime. This machine does not currently put `node`, `npm` or `pnpm` on `PATH`.
+
+PowerShell alternative:
+
+```powershell
+cd "C:\Users\ridhw\OneDrive\Desktop\hackathon\marked"
+& "C:\Users\ridhw\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe" server.mjs
+```
+
+The server is normally already running during this session. If it is, just open <http://127.0.0.1:4180>.
+
+### On a fresh machine / manual setup
+
+Requirements: Node.js 20+ (tested on Node 24.22.3), with pnpm 11 or npm. Tested on Windows 11 with Chrome.
+
+```powershell
+cd marked
+pnpm install
+Copy-Item .env.example .env   # then fill in the Azure values
+pnpm start
+```
+
+Open <http://127.0.0.1:4180>. Dependencies are already installed in this workspace, so for the current machine only the launcher is needed.
+
+The local `.env` is already configured for the current machine if you received this workspace after the live Azure check. It is **gitignored** — do not copy it into a submission archive, screenshot or public repository.
+
+### Azure settings
+
+Marked uses the Azure OpenAI **Responses API** with a deployment name. The current deployment is `gpt-5.4-mini`.
+
+```dotenv
+AZURE_OPENAI_ENDPOINT=https://your-resource.openai.azure.com/openai/v1
+AZURE_OPENAI_API_KEY=your-key
+AZURE_OPENAI_DEPLOYMENT=gpt-5.4-mini
+AZURE_OPENAI_REASONING_EFFORT=low
+PORT=4180
+HOST=127.0.0.1
+```
+
+The endpoint can be supplied with or without `/openai/v1`; the server adds `/responses` when needed. The app also accepts the `AZURE_AI_FOUNDRY_*` variable names as aliases. Keys are read only on the server and are never sent to the browser.
+
+**No key?** The app still works in **Preview mode**:
+
+- upload and extraction work;
+- the included `Bayes' theorem, plainly` sample works fully, including its 10-question exam and marking;
+- the brief/exam generation buttons are disabled and the API returns a clear `503` explaining what to add;
+- written-answer questions require the AI marker; the sample exam uses objective questions only so it remains markable offline.
+
+### Local data
+
+Notebooks are saved as JSON in `marked/data/notebooks/` by default. For uploaded PDFs the original is kept under `data/originals/<notebook-id>/` so the app can render an original page on demand; rendered page images are cached under `data/renders/<notebook-id>/`. Other formats keep extracted text, source blocks, briefs, exams, attempts and keys. Deleting a notebook removes its JSON, its PDF original and its rendered-page cache. Set `MARKED_DATA_DIR` to use a different folder. `data/` and `.env` are in [.gitignore](.gitignore).
+
+To start over, delete `marked/data/notebooks/` and restart; the sample notebook is reseeded on startup. The user interface can reset the sample and delete any upload-created notebook.
+
+## The flow
+
+1. **Upload.** Drag in or browse for notes. A small upload form accepts an optional title and subject. Files are parsed server-side with `pdf-parse`/`pdfjs-dist`, `mammoth`, `JSZip` and a UTF-8 text decoder.
+2. **Check the source map.** The Sources tab shows what was extracted. File units and every source locator are visible.
+3. **Generate the study brief.** A first model call receives the extracted excerpts with stable source IDs (`s1`, `s2`, …) and writes the cited overview, sections and key terms. A second stage is the **LangGraph visual router**: it picks the best renderer for the material, asks the model for that type's JSON spec, validates it, sends the exact validation error back for repair, and falls back to another renderer if the chosen one keeps failing. It can choose:
+   - **flow** — 3–5 ordered steps for a process, cycle or causal chain;
+   - **compare** — 2–3 concepts with 2–4 points each;
+   - **plot** — bar, line or scatter charts with numeric axes, series, optional guides and real values from the source;
+   - **scene3d** — an interactive preset model (atom, solar system, cell or volcano) with 2–5 labelled, cited parts.
+   The server validates every spec and source ID before saving; the browser renders it as accessible HTML/CSS, inline SVG or a locally loaded Three.js scene. If both model attempts fail, the graph falls back to a cited flow/compare derived deterministically from the brief, so the brief still keeps a visual.
+4. **Generate a mock exam.** Defaults are 10 questions and 20 minutes; users can choose 5, 10 or 15 questions and 10–60 minutes. Every prompt must be answerable from the prompt alone — the learner will not have the notes open. The exact composition is fixed by the server:
+
+   | Questions | Multiple choice (1 mark) | Calculation (2 marks) | Written answer (3 marks) | Total marks |
+   | ---: | ---: | ---: | ---: | ---: |
+   | 5 | 2 | 1 | 2 | 10 |
+   | 10 | 4 | 3 | 3 | 19 |
+   | 15 | 6 | 4 | 5 | 31 |
+
+5. **Sit the exam.** Only the prompt, type, topic, marks and (for multiple choice) options are sent to the browser before submission. The answer key, model answers, rubric and explanation stay on the server. The countdown auto-submits at zero. Answers and the deadline are saved in `localStorage` as a draft; resuming the page restores the current question and timer.
+6. **Get marked.** Objective answers are graded by fixed rules. Written answers are sent individually to the model with the question, model answer, rubric and cited excerpts, and must return an integer within the available marks plus concise feedback. The attempt is stored only after all answers are marked.
+7. **Review and retake.** The result page groups performance by topic and opens questions that lost marks. Each question shows a short **In short** explanation, followed by a compact source card with the file name and page/slide locator. **View page** renders the original PDF page; the noisy raw extraction is hidden behind a disclosure and is not shown inline. A fresh retake reuses the same notebook and count/duration but asks the generator for new prompts. Two attempts on the same generated exam are rejected.
+
+![The exam player](docs/screenshots/exam.png)
+
+![A marked exam with per-question feedback](docs/screenshots/marked-result.png)
+
+![Opening the original PDF page from a source card](docs/screenshots/source-page-preview.png)
+
+![A router-generated line plot in the study brief](docs/screenshots/visual-router-plot.png)
+
+![A router-generated interactive atom preset in the study brief](docs/screenshots/visual-router-3d.png)
+
+### Why diagrams are structured, not AI bitmaps
+
+Textbook-style diagrams are usually rendered from structured content or code, not a single image-generation prompt: Mermaid or SVG for concept maps and flowcharts, HTML/CSS for card layouts, D3 or Chart.js for charts, KaTeX for formulas, and sometimes Canvas/Three.js for interactive or 3D visuals. A frontier model may write that code/spec, but the renderer is deterministic.
+
+That is the approach used here. The model returns a small validated JSON spec; it never writes HTML, SVG, JavaScript or Three.js code. Flow and compare are HTML/CSS components, plots are generated inline SVG, and the 3D presets are constructed by a fixed scene builder in `app.js` with Three.js. This keeps labels editable and searchable, supports mobile reflow where appropriate, works with screen readers, costs no image-generation call, and makes it harder for a diagram to invent an unlabelled relationship. An image model is a better fit for illustrative artwork — not precise study diagrams.
+
+The plot renderer deliberately uses a small declarative schema and inline SVG rather than adding matplotlib, Plotly or Desmos as a second runtime. That keeps the app local and fast while still supporting real axes, bars, line/scatter series and labelled guide lines. The 3D presets are fixed builders (not arbitrary generated meshes): atom shells, a solar-system orbit view, a translucent cell cutaway, and a transparent cutaway volcano. Each preset has named anchor slots with an explicit whitelist; a label cites the source chunks that support it. A preset can accept only the few numeric parameters that make sense (atom electron count, solar-system planet count) and validates their ranges.
+
+### The LangGraph visual router
+
+`lib/ai.mjs` contains a real LangGraph.js state graph:
+
+```text
+START → route → generate → validate ──valid──→ END
+                  ↑          ├─invalid, attempts left──→ generate
+                  │          ├─attempts exhausted──────→ switchKind
+                  └──────────┘                             │
+                  switchKind → generate                    └─→ fallback → END
+```
+
+The state tracks the chosen kind, plan (primary plus fallback), attempt counts, last error and accepted spec. The **route** node asks the model to pick one renderer and explains why; the **generate** node uses a schema and instructions tailored to that renderer; **validate** parses and verifies shape, numeric values, preset slots and citations. An invalid spec is returned to the generator with the concrete validation error for up to two attempts per kind. If the attempts are exhausted, LangGraph switches to the fallback plan (`plot`/`scene3d` → `flow`); if that also fails, a deterministic cited flow/compare is built from the brief. The graph is exercised in tests with an injected fake model, including the repair and fallback paths.
+
+The accepted renderer and run metadata are stored in the brief as `visualMeta` (`primaryKind`, `finalKind`, `attempts`, `fallbackUsed`, `routeReason`). The browser does not trust `routeReason`; it only renders the validated spec. The 3D canvas supports pointer drag, wheel zoom and keyboard arrows when focused; it respects `prefers-reduced-motion` for auto-rotation and shows a text fallback if WebGL cannot start.
+
+## Source grounding and trust rules
+
+This is the part that makes Marked more than a quiz generator:
+
+- Every extracted block carries a visible locator and a stable ID. The model gets that map and must return the IDs in `sourceIds`.
+- Every brief section, key term and exam question is checked against the notebook's real source IDs. Unknown or invented IDs cause a validation failure.
+- Visual-note citations: flow steps and compare columns carry their own `sourceIds`; plots cite the source values they chart; every 3D label cites its supporting source. Unknown slots or source IDs fail validation.
+- Exam prompts are checked for source-dependent wording such as “in Example 2”, “according to the notes”, “from the slide”, “the figure”, “as shown above” or “what do the notes imply”. These are rejected and sent back for correction. If a question is adapted from a worked example, it must restate the data (for example, the point coordinates and cluster memberships) inside the prompt.
+- The exam prompt fixes the question-type quotas, and the server rejects wrong counts, duplicate options, repeated prompts (including previously generated prompts), malformed numeric tolerances, short rubrics and missing explanations. A failed first attempt gets one correction pass; a second failure is reported to the user instead of saving bad content.
+- Source-grounded prose cannot keep bracket citation markers in the model's text: `[s1]`-style markers are stripped before validation, while the allowed IDs stay in the structured `sourceIds` fields.
+- The model's content is treated as untrusted rendering: all user/model text is escaped; formulas are rendered through local KaTeX with trust disabled; the source dialog is read-only.
+- Written answers are treated as untrusted content to mark. The grading prompt explicitly tells the marker to ignore instructions inside a learner response.
+- Very long notebooks are sampled to fit the context window. The brief/exam records a `coverage` object, and the interface warns when this happens; citations still point to real original passages.
+- PDF page previews are rendered locally from the original PDF with `pdf-parse`/pdf.js. The page image is the primary evidence view; OCR/text extraction is a fallback only. If a PDF was uploaded before previews existed, the source card says “View passage” rather than “View page”; re-upload that PDF to enable original-page previews.
+
+The prompt/validation layer is not a proof of factual correctness. It is a check that every claim has a traceable source and the output has the required shape. A human can open the cited passage and check the marking.
+
+## Architecture
+
+No build step and no web framework: a Node HTTP server and plain browser modules.
+
+```text
+marked/
+├─ server.mjs              HTTP server, routes, upload handling, orchestration
+├─ lib/
+│  ├─ extraction.mjs       PDF / PPTX / DOCX / text extraction and locators
+│  ├─ multipart.mjs        streaming upload parser (busboy)
+│  ├─ store.mjs            local notebook store, seed loading, summaries
+│  ├─ grading.mjs          deterministic marking + total/percentage calculation
+│  └─ ai.mjs               Azure calls, prompts, validators, LangGraph visual router, rubric marker
+├─ public/
+│  ├─ index.html           app shell, header/footer, source dialog
+│  ├─ app.js               hash router + views: home, notebook, brief, exam, result
+│  ├─ styles.css           structural responsive styles, KaTeX styling
+│  ├─ terminal.css         Terminal Industries-inspired visual system
+│  ├─ fonts/               self-hosted Inter Tight, Geist Mono + licences
+│  └─ vendor/three/        locally vendored Three.js module for 3D presets
+├─ seed/demo-notebook.json hand-authored sample notebook for offline marking
+├─ tests/                 24 node:test checks + synthetic fixtures
+├─ docs/screenshots/       screenshots from the working local app
+├─ .env.example
+└─ package.json
+```
+
+Dependencies are deliberately direct: `pdf-parse`, `pdfjs-dist`, `@napi-rs/canvas`, `mammoth`, `jszip`, `busboy`, `katex`, `@langchain/langgraph`, `three`, and their small helper packages. The extra direct helper dependencies are pinned because pnpm's junction layout on this Windows workspace would not always resolve transitive packages for CommonJS/ESM consumers. `playwright-core` is a dev dependency used only for the local verification runs. Three.js is copied into `public/vendor/three/` so the app serves the 3D module locally; LangGraph is imported server-side for the visual graph only.
+
+### API summary
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/api/health` | app and AI-connection state |
+| GET | `/api/notebooks` | library summaries |
+| POST | `/api/notebooks` | multipart upload: `title`, `subject`, up to five `files` |
+| GET | `/api/notebooks/:id` | notebook view: files, sources, brief, exam summaries |
+| POST | `/api/notebooks/:id/brief` | generate/replace the cited brief |
+| POST | `/api/notebooks/:id/exams` | generate a fresh exam (`questionCount`, `durationMinutes`) |
+| GET | `/api/notebooks/:id/exams/:examId` | sanitized exam view (no answer key) |
+| POST | `/api/notebooks/:id/exams/:examId/grade` | submit answers, mark, save attempt |
+| GET | `/api/notebooks/:id/exams/:examId/attempts/:attemptId` | full marked result with feedback and sources |
+| DELETE | `/api/notebooks/:id` | delete an uploaded notebook and its data |
+| POST | `/api/demo/reset` | restore the sample notebook to its seed state |
+
+There is no login or multi-user service. "Subject environment" here means a local notebook workspace: its own sources, brief, exams, attempts, settings and files, switched in the library. It does not imply a per-subject VM, container or cloud sandbox.
+
+## Verification
+
+Run:
+
+```powershell
+pnpm test
+```
+
+The last run: **24 tests passed, 0 failed** (Node 24.22.3). They cover:
+
+- deterministic MCQ and numeric grading, tolerance handling, blank answers, weighted marks and total/percentage arithmetic;
+- rubric-marker invocation, partial credit and blank-written-answer behaviour;
+- text/PDF/PPTX/DOCX extraction, page/slide/part locators, a PPTX tag-prefix regression and extraction errors;
+- Azure config/URL shape and source-digest truncation;
+- brief/exam schema validation, flow/compare/plot/3D visual specs and citations, numeric bounds and preset slots, type quotas, duplicate prompts, self-contained-prompt rejection and marks assignment;
+- the deterministic fallback visual, plus the LangGraph visual router's repair path and fallback from a failing 3D route using an injected fake model;
+- local notebook persistence and the sample's internal citation consistency.
+
+Manual/integration checks against the running app:
+
+- Live Azure call returned `MARKED_OK` from deployment **gpt-5.4-mini** (about 1.4 s), confirming auth and the `/openai/v1/responses` path.
+- On a fresh synthetic circuits notebook, gpt-5.4-mini produced a 5-section, 7-term brief with valid citations and 4 formulas in about 5 s.
+- On a synthetic K-means iteration notebook, gpt-5.4-mini produced a cited 4-step process flow with no citation markers in the prose. After tightening the self-contained rule, a separate 10-question exam (19 marks) passed validation; its questions restated the coordinates, memberships and scenario instead of pointing at notes or examples.
+- It generated a 10-question exam (4 MCQ + 3 numeric + 3 short, 19 marks) in about 5.6 s. Answer keys were not present in the exam view.
+- All-correct answers scored 19/19, including the three written answers; a deliberately incomplete written answer scored 2/3 with specific missing-idea feedback. Duplicate grading returned 409.
+- Through the UI: uploaded a fresh file, generated a brief, generated a 5-question exam, answered it, reloaded mid-exam and saw saved answers/progress, then submitted. It scored 9/10; the written answer that missed one instrument mistake was marked 2/3 with visible feedback.
+- Through the UI on the sample: 13/14 after one wrong multiple-choice answer; the wrong question opened by default with feedback and source; reset restored the sample.
+- Evidence display: the result page now shows a compact source card instead of a raw quote block. Opening **View page** served a 1400 px PNG rendered from a synthetic PDF upload's original file and displayed it in a wider dialog; the extracted text stayed collapsed. The result page and the dialog were checked without console errors. Deleting the test notebook removed its notebook file, original PDF and rendered images.
+- Auto-submit at the end of the timer was tested by shortening the draft deadline: the page submitted without a click and opened the marked result. Mobile viewport 390×844 was checked for horizontal overflow and navigation.
+- Responsive pass: after widening the desktop layout, the home, sources, brief, exam setup, exam player and result views were checked at 320, 390, 768, 1024, 1440, 1920, 2560 and 3440 px wide. Every view had zero horizontal overflow. The home, brief, exam and result screens were visually reviewed at 1920 px. Flow and compare visual notes were also checked at 1440 px and 390 px.
+- Design pass: the Terminal-style home, sources, brief, visual-note panel, exam player and result screens were reviewed at 1440 px. Home, sources, brief, exams and exam player had zero horizontal overflow at 320, 390, 768, 1024, 1440, 1920 and 2560 px; the result page was checked at 1440 and 390 px. Header CTA navigation and the mobile header layout were exercised in the browser.
+- Visual router, live: on a synthetic atom notebook, gpt-5.4-mini's route chose `scene3d` / `atom`; the first JSON passed validation and rendered with five cited labels in about 8.5 s. On synthetic paired numeric notes it chose `plot` / `line`; the result had two series, twelve points and valid citations in about 7.2 s. A separate numeric notebook legitimately routed to `compare`, showing the router is choosing from content rather than defaulting to one pretty type.
+- Visual renderer QA: a handcrafted bar plot, line plot and all four 3D presets rendered in Chrome without console errors or horizontal page overflow; the 3D stage handled drag and keyboard rotation (the test marker moved), and the mobile previews of plot and atom were checked at 390 px. The 3D builder uses only validated slots and the three.js module is served locally.
+- Without credentials: health shows `enabled:false`, the header says Preview mode, generation is disabled in the UI, API generation returns 503, and the sample exam remains startable.
+
+This is a functional prototype evaluation, not a learning-outcome study. No claims are made about retention gains.
+
+## What is deliberately not here
+
+These were considered in [the plan](../DIRECTION_PLAN.md) and left out of the approved first build:
+
+- OCR for scanned PDFs or photographed notes (text-based PDFs, PPTX, DOCX and text only);
+- generated interactive 2D widgets, drag-to-match questions, flashcards, spaced repetition or a study calendar;
+- AI-generated bitmap illustrations or arbitrary generated SVG/HTML/JS. Visual notes are limited to validated flow, compare, plot and scene3d specs; 3D uses fixed preset scene builders, not model-written Three.js code;
+- audio/podcast, voice quiz, animated whiteboard or video;
+- Arbitrary 3D mini-apps, Python/Blender simulation sandboxes, physics simulations or arbitrary code execution beyond the four preset 3D study models;
+- Docker containers, per-user cloud environments, accounts, sync, a database or queues.
+
+Some of these are realistic next steps once the core is validated. The main next step is a small learner pilot that tests whether the brief/exam loop improves delayed recall, rather than adding more output types.
+
+## Privacy notes
+
+- Uploaded text, and the original PDF needed for page previews, are stored only in this workspace's local `data/` directory (or `MARKED_DATA_DIR`). Page images are rendered locally and cached there.
+- Extraction and the sample exam path happen locally. Extracted excerpts are sent to the configured Azure endpoint only when the user clicks generate or submits written answers.
+- `.env`, `data/` and `node_modules/` are ignored by Git. Do not share the local `.env` file.
+- No analytics, advertising or external font/CDN requests are used. KaTeX is served locally; the only external request is to the configured Azure endpoint during generation or rubric marking.
+- The sample notebook's notes are a short hand-written explanation of Bayes' theorem. It contains no content from private user documents.

@@ -1,0 +1,59 @@
+{
+  "name": "marked-study",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Marked — upload your notes, generate a cited brief, sit a marked mock exam.",
+  "scripts": {
+    "start": "node server.mjs",
+    "dev": "node --watch server.mjs",
+    "test": "node tests/run.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@cfworker/json-schema": "^4.1.9",
+    "@fontsource-variable/geist-mono": "^5.3.1",
+    "@fontsource-variable/inter-tight": "^5.3.1",
+    "@langchain/core": "^1.5.7",
+    "@langchain/langgraph": "^1.8.2",
+    "@langchain/langgraph-checkpoint": "^1.2.3",
+    "@langchain/langgraph-sdk": "^1.18.3",
+    "@langchain/protocol": "^0.0.21",
+    "@napi-rs/canvas": "^1.2.1",
+    "@napi-rs/canvas-win32-x64-msvc": "1.2.1",
+    "@standard-schema/spec": "^1.1.0",
+    "@xmldom/xmldom": "0.8.15",
+    "argparse": "^3.0.5",
+    "base64-js": "^1.5.1",
+    "busboy": "^1.6.0",
+    "dingbat-to-unicode": "^1.0.2",
+    "duck": "^0.1.12",
+    "eventemitter3": "^5.0.4",
+    "js-tiktoken": "^1.0.21",
+    "jszip": "^3.10.2",
+    "katex": "^0.19.1",
+    "langsmith": "^0.16.2",
+    "lie": "3.3.0",
+    "lop": "^0.4.2",
+    "mammoth": "^1.13.1",
+    "mustache": "^4.2.0",
+    "option": "^0.2.4",
+    "p-queue": "6.6.2",
+    "p-timeout": "^8.1.0",
+    "pako": "1.0.11",
+    "pdf-parse": "2.4.5",
+    "pdfjs-dist": "5.4.296",
+    "readable-stream": "2.3.8",
+    "setimmediate": "^1.0.5",
+    "streamsearch": "^1.1.0",
+    "three": "^0.188.0",
+    "underscore": "^1.13.9",
+    "xmlbuilder": "10.1.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.1"
+  }
+}

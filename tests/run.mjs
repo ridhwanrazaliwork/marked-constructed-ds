@@ -1,0 +1,4 @@
+import "./grading.test.mjs";
+import "./extraction.test.mjs";
+import "./ai-validation.test.mjs";
+import "./store.test.mjs";

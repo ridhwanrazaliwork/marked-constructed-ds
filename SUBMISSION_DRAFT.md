@@ -1,0 +1,115 @@
+# Marked
+
+## The exam is built from your notes. The marks come with receipts.
+
+**ConstructEd 2026 — working submission draft**  
+**Format:** App / Software Development  
+**Themes:** Understand and Diagnose · Explain and Explore  
+**Status:** working local prototype; live generation and marking verified with Azure `gpt-5.4-mini`.
+
+## The short pitch
+
+Most study tools help you reread your notes or answer a few practice questions. Marked does the fuller loop: upload your notes, get a cited study brief, sit a timed mock exam built only from those notes, and receive a real mark with feedback and the source passage behind every answer.
+
+It is not a points-and-streaks game. It uses the familiar grammar of an exam: questions have marks, answers add up to a total, and a percentage means what it says.
+
+## Design point of view
+
+Marked deliberately avoids the default purple-gradient AI dashboard. Its visual system borrows the language of Terminal Industries' award-winning industrial editorial site: deep petrol ink on an off-white hairline grid, one high-voltage lime accent, tight wide grotesk type, tiny monospaced instrument labels, a floating glass nav, and full-bleed dark fields for the hero and method band. On the result page the mark itself becomes the large object; on the brief, the visual note is a dark data-card among the reading. That treatment makes the product feel like a considered study instrument, not a template.
+
+## The problem
+
+Turning notes into practice is slow. A learner has to decide what matters, invent questions, judge their own answers and then work out which parts of the notes they actually misunderstood. Generic quiz generators shorten that work, but often leave three gaps:
+
+- the questions are loosely tied to the learner's material;
+- a score tells you how many were right, not why marks were lost;
+- a clean list of correct answers is not the same as feedback against a marking guide.
+
+Understanding and diagnosing are especially difficult when a course rewards written explanations and calculations, not only recognition.
+
+## What Marked does
+
+1. **Upload notes, slides or a document.** PDF, PPTX, DOCX, TXT and Markdown are accepted. Marked extracts the text and records where every block came from: a page number, slide number or document part.
+2. **Read a study brief.** The brief has an overview, short sections, bullets, optional rendered formulas, key terms and one source-grounded visual note. A LangGraph visual router chooses between a flow, side-by-side comparison, numeric plot or one of four interactive 3D presets (atom, solar system, cell, volcano). Every type is rendered from a validated structured spec, not an AI-generated picture or model-written code.
+3. **Generate a mock exam.** The learner chooses 5, 10 or 15 questions and a time limit. The server fixes the question mix (multiple choice, calculation, short written answer) so an exam is not just recall. Every question must stand alone: if it adapts a worked example, it restates the coordinates, memberships, conditions and numbers instead of telling the learner to look at "Example 2" or "the notes".
+4. **Sit it under exam conditions.** The player shows the prompt, topic and mark value but withholds answer keys, model answers, rubrics and explanations. The learner has no notes, so prompts never point back at them. The countdown auto-submits at zero. Answers and the timer persist across a reload.
+5. **Get marked.** Multiple-choice and calculation answers are scored automatically. Written answers are marked against a rubric by the model, with partial credit. The result page shows total marks, percentage, time used, weak topics, the learner's answer, the expected answer, marker feedback and a short **In short** explanation. Each question ends with a compact file/page source card. **View page** opens the original PDF page; raw extracted text sits behind a disclosure as an audit fallback instead of being shown as a garbled quote block.
+6. **Retake with fresh questions.** A fresh exam is generated from the same notebook while avoiding previous prompts.
+
+The included sample notebook, *Bayes' theorem, plainly*, lets someone use the complete exam-and-marking loop before connecting an API key. Uploads are parsed even when no AI key is present; generation is disabled with an explicit explanation rather than silently failing.
+
+## Why this is a useful study loop
+
+**It separates preparation from performance.** The brief is for study. Once the exam starts, answer keys and explanations are not sent to the browser. The learner has to produce an answer rather than recognise one.
+
+**It treats the mark as information.** A mark is only useful if it points to something. Marked breaks it down by topic, shows which question lost marks, and opens the marking model's feedback next to the expected answer and source. A learner can disagree with the marker and check the evidence.
+
+**It keeps the source visible.** Uploading a 30-slide deck is not the end of the work. Every generated brief section and question must cite a real source ID from that notebook. The server rejects invented IDs, wrong question counts, missing rubrics or repeated prompts before anything is saved.
+
+**It gives the notes a visual anchor without inventing an image.** The brief's prose and the visual are generated in separate steps. A LangGraph router chooses the format that fits the material, then a type-specific prompt asks for a small JSON spec. Flow and comparison render as HTML/CSS, plots as inline SVG, and the 3D presets as Three.js scenes built from a fixed library of shapes. Every step, column, plot and 3D label carries citations. The browser never receives arbitrary generated HTML/JS, and the model cannot draw an unstated connection because the spec is validated against the notebook's real sources.
+
+**The feedback loop is short.** The time between “my notes are messy” and “I have a marked paper that shows what I cannot yet do” is the length of a class break. A fresh retake uses new prompts, so the next attempt is another sample of the skill rather than a memorised answer sheet.
+
+## How it works
+
+### Source map first
+
+PDF extraction uses `pdf-parse` with `pdfjs-dist` and returns per-page text. PowerPoint text is read from the slide XML, DOCX through `mammoth`, and text/Markdown through a UTF-8 decoder. Each block is stored as a source with a stable ID and a human-readable locator (`p. 3`, `slide 4`, `part 2`). The learner can inspect all extracted text before generating anything.
+
+### Bounded generation, with a visual repair loop
+
+The brief prose and the exam are separate requests. The server passes the model a source digest where every excerpt is labelled with its source ID, plus explicit JSON shape rules. The exam request specifies exact type quotas, equivalent marks, the previously used prompts, and two prerequisites: every question must be answerable from its cited excerpt, and every prompt must be self-contained because the learner will not have the notes while answering.
+
+After the brief prose is written, a LangGraph state graph runs: route → generate → validate. The routing node chooses `flow`, `compare`, `plot` or `scene3d`; the generator gets that type's schema; validation checks shape, numeric values, preset slots and source IDs. A failed spec goes back to the generator with the exact validation error for one repair attempt. If both attempts fail, the plan demotes `plot`/`scene3d` to `flow`; if that also fails, Marked builds a deterministic cited flow or comparison from the brief's own sections, so the brief still has a usable visual. The chosen kind, attempts and route reason are stored as `visualMeta`.
+
+For exam questions, the response is parsed and validated. If it fails — wrong number of questions, a missing citation, a duplicate prompt, an invalid rubric, or a prompt that refers to "the notes", "the slide", "Example 2" or a figure — the model gets one correction attempt with the validation error. If it fails again, Marked shows an error; it does not store or present an invalid exam. This rule came from a real generated-item failure: a K-means question once asked about "the new Cluster 1 after the reassignment shown" in an example on a slide, which is impossible to answer once the notes are away. The fixed prompt and validator now require the coordinates and memberships to be restated inside the prompt.
+
+### Objective marks and rubric marks
+
+Multiple choice is graded by option index. Numeric answers allow reasonable formatting (commas, units, unicode minus) and the tolerance stored with the question. Written answers are sent one at a time to the marker with the model answer, rubric, explanation and cited source excerpts. The marker returns an integer within the available marks and short feedback. Blank answers score zero without calling the model. PPTX text extraction reads only actual DrawingML text runs, so slide layout metadata no longer leaks into the quoted source passage.
+
+An attempt is stored only after all its answers are marked. A second submit for the same exam is refused. The marking is intentionally transparent: objective questions are deterministic, and written feedback is shown next to the rubric-based model answer.
+
+### Local subject workspaces
+
+A notebook is the subject workspace in this prototype. It holds its own sources, brief, exams, attempts and settings. The library switches between them. Everything is stored locally; there is no account, container farm or always-on per-user cloud environment.
+
+The app uses a small Node HTTP server, plain browser modules and a local JSON store. There is no build step, database, message queue or web framework. KaTeX, Three.js and the fonts are served locally. Azure OpenAI's Responses API is called only when generating or marking written answers.
+
+## What was verified
+
+The changes were tested against the real deployment, not only mocked JSON.
+
+- **Automated tests:** 24 passing checks cover grading arithmetic, weighted marks, blank answers, numeric tolerance, extraction across all four format families (including a PPTX tag-prefix regression), citation/shape validation, flow/compare/plot/3D visual validation, the deterministic fallback and the LangGraph repair/fallback paths, question quotas, self-contained-prompt rejection, duplicate-prompt rejection, source-digest truncation, local storage round-trips and sample consistency.
+- **Live Azure:** a connection check returned `MARKED_OK` from deployment `gpt-5.4-mini` in about 1.4 seconds.
+- **Live generation:** from a synthetic electric-circuits notebook, the model produced a five-section brief with valid citations and formulas, then a 10-question exam (4 multiple choice, 3 numeric, 3 written; 19 marks) in about six seconds.
+- **Visual notes and standalone questions:** a K-means iteration notebook produced a cited 4-step visual flow and, after tightening the validator, a 10-question exam whose prompts restated the point coordinates and cluster memberships from the source. A test containing "in these notes", "according to the notes" or "in Example 2" is rejected before it can reach the player.
+- **Live visual routing:** on synthetic atom notes, the model's first route picked `scene3d` / `atom` and passed validation with five cited labels in about 8.5 seconds. On a six-row hours-versus-score table, it chose `plot` / `line`; the generated chart had two series and twelve points in about 7.2 seconds. A third numeric notebook legitimately chose `compare`, showing the router is making content-based choices.
+- **Visual renderer QA:** a bar plot, a line plot and all four 3D presets (atom, solar system, cell, volcano) rendered in Chrome without console errors or horizontal page overflow. The 3D view responded to drag and keyboard rotation; the mobile previews of the plot and atom were checked at 390 px. The 3D graph uses only validated preset slots and never executes model-written Three.js.
+- **Live marking:** all-correct answers scored 19/19. A deliberately incomplete written answer scored 2/3 with feedback naming the missing idea. A duplicate grade request returned 409.
+- **Browser flow:** through the actual interface we uploaded notes, generated a brief and a fresh five-question exam, answered it, reloaded mid-exam and recovered answers and timer, submitted, and saw a 9/10 result with 2/3 written feedback. The wrong/partial question opened with the expected answer, marker note and source excerpt.
+- **Demo flow:** the sample exam scored 13/14 after one wrong choice; the wrong question opened by default. Reset restored the original state. A shortened timer triggered auto-submit without a click.
+- **Responsive layout:** the page shell scales up to 1980 px on widescreen displays instead of staying in a fixed 1120 px column. Every main view was checked from 320 to 3440 px wide with no horizontal overflow, and the 1920 px desktop screens were visually reviewed.
+- **Preview mode:** with credentials removed, the sample remains usable, generation is disabled in the UI, and the API returns an explicit 503 message.
+
+These checks show that the product loop and marking plumbing work. They do not establish that the product improves long-term learning.
+
+## Limits and honest next steps
+
+The prototype remains deliberately focused. Visual notes are limited to the validated flow, compare, plot and 3D-preset schemas; there is no arbitrary AI-generated SVG/HTML/JS, image generation, OCR for scanned PDFs or photos, drag-to-match questions, flashcards, a study calendar, audio/video, arbitrary 3D scenes or a code-execution sandbox. The renderer is not a physics simulation engine. These limits are intentional: the core promise is a reliable, cited study loop.
+
+Every model-generated question still deserves checking against its cited source. The right next evaluation is a small learner pilot with a delayed retention check: compare first-attempt accuracy and the number of topics recovering marks after feedback with and without the marked-exam loop. A second useful step is human review of generated questions to identify systematic weaknesses before adding more output types. Only after that would I consider per-question generated visuals or a larger agentic orchestrator.
+
+## Built with
+
+Node.js 24 · vanilla JavaScript/CSS · a custom HTTP server · `pdf-parse` / `pdfjs-dist` · `mammoth` · `JSZip` · `busboy` · local KaTeX · LangGraph.js · Three.js · Azure OpenAI Responses API (`gpt-5.4-mini`) · `node:test`.
+
+## AI disclosure
+
+An AI coding assistant helped write the application, test fixtures, documentation and verification scripts. The running app uses Azure `gpt-5.4-mini` to generate briefs/questions and to mark written answers from a rubric. The sample notebook is a small hand-authored explanation of Bayes' theorem prepared for offline demonstration. No private learner data was used in the sample.
+
+---
+
+**Working title:** Marked.  
+**Repository folder:** `marked/`  
+**Local URL while running:** <http://127.0.0.1:4180>

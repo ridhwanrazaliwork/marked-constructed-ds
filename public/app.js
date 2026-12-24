@@ -1,0 +1,2675 @@
+const appEl = document.querySelector("#app");
+const aiStatusEl = document.querySelector("#aiStatus");
+const aiStatusText = document.querySelector("#aiStatusText");
+const sourceDialog = document.querySelector("#sourceDialog");
+const sourceDialogContent = document.querySelector("#sourceDialogContent");
+const toastEl = document.querySelector("#toast");
+
+const TYPE_LABEL = { mcq: "Multiple choice", numeric: "Calculation", short: "Written answer" };
+const JSON_HEADERS = { "content-type": "application/json", accept: "application/json" };
+
+let state = {
+  seq: 0,
+  health: null,
+  route: { name: "home" },
+  notebooks: [],
+  currentNotebook: null,
+  sourceLookup: {},
+  upload: emptyUpload()
+};
+
+let examCtx = null;
+let examTimer = null;
+let toastTimer = null;
+let visual3dCleanup = null;
+
+/* ------------------------------------------------------------------ */
+/* Small helpers                                                       */
+/* ------------------------------------------------------------------ */
+
+function emptyUpload() {
+  return { files: [], title: "", subject: "", uploading: false, error: null };
+}
+
+function esc(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#039;");
+}
+
+function clip(text, length = 130) {
+  const clean = String(text ?? "").replace(/\s+/g, " ").trim();
+  return clean.length > length ? `${clean.slice(0, length - 1).trimEnd()}…` : clean;
+}
+
+function formatDate(value) {
+  if (!value) return "";
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      day: "numeric",
+      month: "short",
+      year: "numeric"
+    }).format(new Date(value));
+  } catch {
+    return "";
+  }
+}
+
+function formatDateTime(value) {
+  if (!value) return "";
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      day: "numeric",
+      month: "short",
+      hour: "numeric",
+      minute: "2-digit"
+    }).format(new Date(value));
+  } catch {
+    return "";
+  }
+}
+
+function formatBytes(bytes) {
+  const value = Number(bytes) || 0;
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) return `${Math.round(value / 1024)} KB`;
+  return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatClock(totalSeconds) {
+  const seconds = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+  const minutes = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  return `${String(minutes).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+function formatTimeUsed(seconds) {
+  if (seconds === null || seconds === undefined) return "—";
+  const value = Math.max(0, Math.round(Number(seconds) || 0));
+  const mins = Math.floor(value / 60);
+  const secs = value % 60;
+  return mins ? `${mins}m ${secs}s` : `${secs}s`;
+}
+
+function percentText(value) {
+  if (value === null || value === undefined) return "—";
+  const number = Number(value);
+  return Number.isInteger(number) ? `${number}%` : `${number.toFixed(1)}%`;
+}
+
+function daysUntil(dateString) {
+  if (!dateString) return null;
+  const target = new Date(`${dateString}T00:00:00`);
+  if (Number.isNaN(target.getTime())) return null;
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.ceil((target - today) / 86400000);
+}
+
+function plural(count, one, many = `${one}s`) {
+  return count === 1 ? one : many;
+}
+
+function aiEnabled() {
+  return Boolean(state.health?.ai?.enabled);
+}
+
+function aiModelLabel() {
+  return state.health?.ai?.model || "the configured model";
+}
+
+function markBand(percentage) {
+  if (percentage >= 85) return "Excellent";
+  if (percentage >= 70) return "Good";
+  if (percentage >= 50) return "Getting there";
+  return "Needs another pass";
+}
+
+async function api(path, options = {}) {
+  const response = await fetch(path, options);
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    data = null;
+  }
+  if (!response.ok) {
+    const error = new Error(data?.error || `Request failed (${response.status}).`);
+    error.status = response.status;
+    error.data = data;
+    throw error;
+  }
+  return data;
+}
+
+function showToast(message) {
+  if (!toastEl) return;
+  toastEl.textContent = message;
+  toastEl.hidden = false;
+  toastEl.classList.add("is-visible");
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    toastEl.classList.remove("is-visible");
+    toastEl.hidden = true;
+  }, 3500);
+}
+
+/* ------------------------------------------------------------------ */
+/* Routing                                                             */
+/* ------------------------------------------------------------------ */
+
+function parseRoute() {
+  const raw = window.location.hash.replace(/^#\/?/, "").split("?")[0];
+  if (!raw) return { name: "home" };
+  let parts;
+  try {
+    parts = raw.split("/").filter(Boolean).map((part) => decodeURIComponent(part));
+  } catch {
+    return { name: "not-found" };
+  }
+  if (parts[0] !== "notebook" || !parts[1]) return { name: "not-found" };
+  const id = parts[1];
+  if (parts.length === 2) return { name: "notebook", id, tab: "sources" };
+  if (parts.length === 3 && parts[2] === "brief") return { name: "notebook", id, tab: "brief" };
+  if (parts.length === 3 && parts[2] === "exams") return { name: "notebook", id, tab: "exams" };
+  if (parts.length === 4 && parts[2] === "exam") return { name: "exam", id, examId: parts[3] };
+  if (parts.length === 5 && parts[2] === "result") {
+    return { name: "result", id, examId: parts[3], attemptId: parts[4] };
+  }
+  return { name: "not-found" };
+}
+
+function routePath(route) {
+  if (route.name === "home") return "/";
+  if (route.name === "notebook") {
+    return `/notebook/${encodeURIComponent(route.id)}${route.tab && route.tab !== "sources" ? `/${route.tab}` : ""}`;
+  }
+  if (route.name === "exam") return `/notebook/${encodeURIComponent(route.id)}/exam/${encodeURIComponent(route.examId)}`;
+  if (route.name === "result") {
+    return `/notebook/${encodeURIComponent(route.id)}/result/${encodeURIComponent(route.examId)}/${encodeURIComponent(route.attemptId)}`;
+  }
+  return "/";
+}
+
+function navigate(path, { replace = false } = {}) {
+  const hash = `#/${path.replace(/^\/+/, "")}`;
+  if (replace) {
+    window.history.replaceState(null, "", hash);
+    handleRoute();
+  } else if (window.location.hash === hash) {
+    handleRoute();
+  } else {
+    window.location.hash = hash;
+  }
+}
+
+function replaceRoute(route) {
+  const hash = `#${routePath(route)}`;
+  window.history.replaceState(null, "", hash);
+  handleRoute();
+}
+
+function clearExamClock() {
+  if (examTimer) {
+    window.clearInterval(examTimer);
+    examTimer = null;
+  }
+}
+
+async function handleRoute() {
+  const seq = ++state.seq;
+  clearExamClock();
+  cleanupVisual3d();
+  examCtx = null;
+  const route = parseRoute();
+  state.route = route;
+  document.body.dataset.route = route.name;
+  state.sourceLookup = {};
+  closeSourceDialog();
+  window.scrollTo({ top: 0, behavior: "instant" });
+
+  if (route.name === "home" && !state.upload.uploading) state.upload = emptyUpload();
+
+  if (route.name === "home") {
+    renderLoading("Opening your library");
+    try {
+      const data = await api("/api/notebooks");
+      if (seq !== state.seq) return;
+      state.notebooks = data.notebooks || [];
+      renderHome();
+    } catch (error) {
+      if (seq !== state.seq) return;
+      renderError(error);
+    }
+    return;
+  }
+
+  if (route.name === "notebook") {
+    renderLoading("Opening notebook");
+    try {
+      const data = await api(`/api/notebooks/${encodeURIComponent(route.id)}`);
+      if (seq !== state.seq) return;
+      state.currentNotebook = data;
+      state.sourceLookup = Object.fromEntries(data.sources.map((source) => [source.id, source]));
+      renderNotebook(data, route.tab);
+    } catch (error) {
+      if (seq !== state.seq) return;
+      renderError(error);
+    }
+    return;
+  }
+
+  if (route.name === "exam") {
+    renderLoading("Preparing your exam");
+    try {
+      const data = await api(
+        `/api/notebooks/${encodeURIComponent(route.id)}/exams/${encodeURIComponent(route.examId)}`
+      );
+      if (seq !== state.seq) return;
+      if (data.exam.status === "completed" && data.exam.latestAttemptId) {
+        replaceRoute({
+          name: "result",
+          id: route.id,
+          examId: route.examId,
+          attemptId: data.exam.latestAttemptId
+        });
+        return;
+      }
+      openExamScreen(data.notebook, data.exam);
+    } catch (error) {
+      if (seq !== state.seq) return;
+      renderError(error);
+    }
+    return;
+  }
+
+  if (route.name === "result") {
+    renderLoading("Opening your marked exam");
+    try {
+      const data = await api(
+        `/api/notebooks/${encodeURIComponent(route.id)}/exams/${encodeURIComponent(route.examId)}/attempts/${encodeURIComponent(route.attemptId)}`
+      );
+      if (seq !== state.seq) return;
+      state.sourceLookup = Object.fromEntries((data.sources || []).map((source) => [source.id, source]));
+      state.currentNotebook = {
+        id: data.notebook.id,
+        title: data.notebook.title,
+        subject: data.notebook.subject,
+        sources: data.sources || []
+      };
+      renderResult(data);
+    } catch (error) {
+      if (seq !== state.seq) return;
+      renderError(error);
+    }
+    return;
+  }
+
+  renderNotFound();
+}
+
+/* ------------------------------------------------------------------ */
+/* Header, loading, dialogs                                            */
+/* ------------------------------------------------------------------ */
+
+async function refreshHealth() {
+  try {
+    state.health = await api("/api/health");
+  } catch {
+    state.health = {
+      ok: false,
+      ai: { enabled: false, model: null },
+      acceptedExtensions: [".pdf", ".pptx", ".docx", ".txt", ".md"],
+      maxFileBytes: 15 * 1024 * 1024,
+      demoNotebookId: "demo-bayes"
+    };
+  }
+  updateAiPill();
+}
+
+function updateAiPill() {
+  if (!aiStatusEl) return;
+  const configured = aiEnabled();
+  aiStatusEl.classList.toggle("is-online", configured);
+  aiStatusEl.classList.toggle("is-checking", state.health === null);
+  aiStatusText.textContent = configured ? "AI connected" : state.health === null ? "Checking" : "Preview mode";
+  aiStatusEl.title = configured
+    ? `AI generation is connected (${aiModelLabel()}).`
+    : "AI generation is not connected. Uploads parse locally and the sample notebook works fully.";
+}
+
+function renderLoading(label) {
+  document.title = "Marked";
+  appEl.innerHTML = `
+    <section class="boot-screen">
+      <span class="boot-mark" aria-hidden="true"></span>
+      <p class="kicker">${esc(label)}</p>
+      <h1>One moment.</h1>
+    </section>
+  `;
+}
+
+function renderError(error) {
+  document.title = "Not available — Marked";
+  const notFound = error?.status === 404;
+  appEl.innerHTML = `
+    <section class="empty-view shell">
+      <p class="kicker">${notFound ? "Nothing here" : "Something went wrong"}</p>
+      <h1>${notFound ? "This notebook isn’t on the shelf." : "We couldn’t open that."}</h1>
+      <p class="empty-lead">${esc(error?.message || "Try again in a moment.")}</p>
+      <div class="empty-actions">
+        <a class="btn btn-primary" href="#/">Back to library</a>
+      </div>
+    </section>
+  `;
+}
+
+function renderNotFound() {
+  document.title = "Not found — Marked";
+  appEl.innerHTML = `
+    <section class="empty-view shell">
+      <p class="kicker">Page not found</p>
+      <h1>That link doesn’t lead anywhere.</h1>
+      <p class="empty-lead">Head back to the library and choose a notebook.</p>
+      <div class="empty-actions"><a class="btn btn-primary" href="#/">Back to library</a></div>
+    </section>
+  `;
+}
+
+function closeSourceDialog() {
+  if (sourceDialog?.open) sourceDialog.close();
+}
+
+function showSource(id) {
+  const source = state.sourceLookup[id];
+  if (!source) return;
+  const canShowPage = Boolean(source.pageImageAvailable && state.route?.id);
+  const pageImageUrl = canShowPage
+    ? `/api/notebooks/${encodeURIComponent(state.route.id)}/sources/${encodeURIComponent(id)}/page-image`
+    : "";
+  const rawText = `<div class="source-raw-block"><p class="kicker">Extracted text</p><blockquote class="source-full">${esc(source.text)}</blockquote></div>`;
+  sourceDialog.classList.toggle("is-page", canShowPage);
+  if (canShowPage) {
+    sourceDialogContent.innerHTML = `
+      <div class="dialog-head">
+        <span class="kicker">Source page · ${esc(source.locator)}</span>
+        <button class="dialog-close" type="button" data-dialog-close>Close</button>
+      </div>
+      <h2>${esc(source.fileName || "Source")}</h2>
+      <p class="dialog-note">Original page from the uploaded PDF. Formulas and layout appear as they did in your notes.</p>
+      <div class="source-page-shell">
+        <img class="source-page-img" src="${pageImageUrl}" alt="${esc(source.fileName || "Source")} ${esc(source.locator)}" loading="eager" />
+      </div>
+      <details class="source-raw-details">
+        <summary>View extracted text — layout may be imperfect</summary>
+        ${rawText}
+      </details>
+    `;
+    const image = sourceDialog.querySelector(".source-page-img");
+    image?.addEventListener("error", () => {
+      const shell = sourceDialog.querySelector(".source-page-shell");
+      if (shell) {
+        shell.innerHTML = `<p class="source-image-error">Page preview could not be rendered. The extracted text is shown below instead.</p>`;
+      }
+      sourceDialog.querySelector(".source-raw-details")?.setAttribute("open", "");
+    });
+  } else {
+    sourceDialogContent.innerHTML = `
+      <div class="dialog-head">
+        <span class="kicker">Source excerpt · ${esc(source.locator)}</span>
+        <button class="dialog-close" type="button" data-dialog-close>Close</button>
+      </div>
+      <h2>${esc(source.fileName || "Source")}</h2>
+      <p class="dialog-note">Extracted passage from the uploaded file.</p>
+      <blockquote class="source-full">${esc(source.text)}</blockquote>
+    `;
+  }
+  if (typeof sourceDialog.showModal === "function") sourceDialog.showModal();
+  else sourceDialog.setAttribute("open", "");
+  sourceDialog.querySelector("[data-dialog-close]")?.focus();
+}
+
+function citationChips(ids) {
+  return (ids || [])
+    .map((id) => {
+      const source = state.sourceLookup[id];
+      if (!source) return "";
+      return `<button type="button" class="cite-link" data-cite="${esc(id)}" title="${esc(source.fileName || "Source")} · ${esc(source.locator)}" aria-label="Open source: ${esc(source.fileName || "source")}, ${esc(source.locator)}">${esc(source.locator)}</button>`;
+    })
+    .join("");
+}
+
+function renderMath(root = appEl) {
+  if (!window.katex) return;
+  root.querySelectorAll("[data-tex]").forEach((node) => {
+    try {
+      window.katex.render(node.dataset.tex, node, {
+        displayMode: true,
+        throwOnError: false,
+        strict: "ignore"
+      });
+    } catch {
+      node.textContent = node.dataset.tex;
+    }
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Home                                                                */
+/* ------------------------------------------------------------------ */
+
+function notebookCardTemplate(notebook) {
+  const last = notebook.lastAttempt;
+  const examLine = last
+    ? `<span class="card-result"><b>${percentText(last.percentage)}</b> last mock exam</span>`
+    : notebook.examCount > 0
+      ? `<span class="card-result">Mock exam ready</span>`
+      : notebook.briefReady
+        ? `<span class="card-result is-muted">Brief ready · no exam yet</span>`
+        : `<span class="card-result is-muted">Sources ready</span>`;
+  const remaining = daysUntil(notebook.examDate);
+  return `
+    <a class="notebook-card" href="#/notebook/${encodeURIComponent(notebook.id)}">
+      <div class="notebook-card-top">
+        <span class="subject-pill">${esc(notebook.subject || "General")}</span>
+        ${notebook.isDemo ? `<span class="sample-pill">Sample</span>` : ""}
+      </div>
+      <h3>${esc(notebook.title)}</h3>
+      <p class="notebook-card-meta">${notebook.sourceCount} ${plural(notebook.sourceCount, "source")} · ${notebook.unitCount} ${plural(notebook.unitCount, "section")} extracted</p>
+      <div class="notebook-card-foot">
+        ${examLine}
+        <span class="card-arrow" aria-hidden="true">→</span>
+      </div>
+      ${remaining !== null && remaining >= 0 ? `<span class="exam-countdown">${remaining === 0 ? "Exam today" : `${remaining} ${plural(remaining, "day")} to exam`}</span>` : ""}
+    </a>
+  `;
+}
+
+function renderHome() {
+  document.title = "Marked — notes in, real exam out";
+  const demoId = state.health?.demoNotebookId || "demo-bayes";
+  const library = state.notebooks?.length
+    ? `<div class="library-grid">${state.notebooks.map(notebookCardTemplate).join("")}</div>`
+    : `
+      <div class="library-empty">
+        <p class="kicker">Nothing here yet</p>
+        <h3>Your first notebook starts above.</h3>
+        <p>Already curious? <a href="#/notebook/${encodeURIComponent(demoId)}">Open the sample notebook</a> to see the whole flow without uploading anything.</p>
+      </div>
+    `;
+  const fileList = state.upload.files.length
+    ? `
+      <ul class="selected-files" aria-label="Files to upload">
+        ${state.upload.files
+          .map(
+            (file, index) => `
+              <li>
+                <span class="file-kind">${esc((file.name.split(".").pop() || "file").toUpperCase())}</span>
+                <span class="selected-file-name">${esc(file.name)}</span>
+                <span class="selected-file-size">${formatBytes(file.size)}</span>
+                <button class="file-remove" type="button" data-remove-file="${index}" aria-label="Remove ${esc(file.name)}">×</button>
+              </li>
+            `
+          )
+          .join("")}
+      </ul>
+    `
+    : "";
+  const uploadDisabled = state.upload.uploading ? "disabled" : "";
+  appEl.innerHTML = `
+    <section class="home-hero shell">
+      <div class="hero-copy">
+        <p class="kicker">A study system built from your own material</p>
+        <h1>Notes in.<br><em>Marks out.</em></h1>
+        <p class="hero-lead">
+          Upload notes, slides or past papers. Get a cited study brief, a visual
+          explainer, then sit a marked mock exam built only from your sources.
+        </p>
+        <ul class="hero-points">
+          <li><span>01</span>Upload your notes</li>
+          <li><span>02</span>Read a cited study brief</li>
+          <li><span>03</span>Sit a marked mock exam</li>
+        </ul>
+        <a class="sample-link" href="#/notebook/${encodeURIComponent(demoId)}">
+          Try the sample notebook without uploading
+          <span aria-hidden="true">→</span>
+        </a>
+      </div>
+
+      <div class="upload-card" aria-labelledby="uploadTitle">
+        <div class="upload-card-head">
+          <p class="kicker">Start a notebook</p>
+          <h2 id="uploadTitle">Upload your notes.</h2>
+        </div>
+        <form id="uploadForm" novalidate>
+          <label class="dropzone ${state.upload.uploading ? "is-disabled" : ""}" for="fileInput">
+            <span class="dropzone-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M4 15v3.5A1.5 1.5 0 005.5 20h13a1.5 1.5 0 001.5-1.5V15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </span>
+            <strong>Drop your files here</strong>
+            <span>or <u>browse</u> your computer</span>
+            <small>PDF, PPTX, DOCX, TXT or Markdown · up to 5 files · 15 MB each</small>
+          </label>
+          <input class="sr-only" id="fileInput" type="file" multiple accept=".pdf,.pptx,.docx,.txt,.md,.markdown" ${uploadDisabled} />
+          ${fileList}
+          <div class="field-grid">
+            <label class="field">
+              <span>Notebook title <small>optional</small></span>
+              <input id="uploadTitleInput" type="text" maxlength="100" placeholder="e.g. Cell respiration" value="${esc(state.upload.title)}" ${uploadDisabled} />
+            </label>
+            <label class="field">
+              <span>Subject <small>optional</small></span>
+              <input id="uploadSubjectInput" type="text" maxlength="80" placeholder="e.g. Biology" value="${esc(state.upload.subject)}" ${uploadDisabled} />
+            </label>
+          </div>
+          <div class="notice notice-error" id="uploadError" role="alert" ${state.upload.error ? "" : "hidden"}>${esc(state.upload.error || "")}</div>
+          <div class="upload-submit-row">
+            <button class="btn btn-primary" id="uploadSubmit" type="submit" ${state.upload.uploading ? "disabled" : ""}>
+              ${state.upload.uploading ? `<span class="btn-spinner" aria-hidden="true"></span>Reading your notes…` : `Build notebook <span aria-hidden="true">→</span>`}
+            </button>
+            <span class="quiet-note">${state.upload.uploading ? "Extracting text and page references." : "No sign-up. Files stay in this app's local data folder."}</span>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <section class="library-section shell" aria-labelledby="libraryHeading">
+      <div class="section-heading">
+        <div>
+          <p class="kicker">Library</p>
+          <h2 id="libraryHeading">Your notebooks</h2>
+        </div>
+        ${state.notebooks.length ? `<a class="quiet-link" href="#/" data-scroll-top>New notebook <span aria-hidden="true">↑</span></a>` : ""}
+      </div>
+      ${library}
+    </section>
+
+    <section class="how-section shell" id="how-it-works" aria-labelledby="howHeading">
+      <div class="how-copy">
+        <p class="kicker">How Marked works</p>
+        <h2 id="howHeading">Less re-reading.<br><em>More evidence.</em></h2>
+        <p>
+          Marked follows the whole study loop: your messy material becomes a study brief,
+          then a timed mock exam, then a mark with the reasoning and source behind it.
+          Written answers get rubric-based feedback; multiple-choice and calculation answers are marked immediately.
+        </p>
+      </div>
+      <div class="how-steps">
+        <article><span>01</span><h3>Upload your notes</h3><p>PDFs, slides, documents or plain text. Marked extracts the text and keeps the page or slide reference.</p></article>
+        <article><span>02</span><h3>Read the brief</h3><p>Get a concise, cited study brief — not a summary that quietly drops the important detail.</p></article>
+        <article><span>03</span><h3>Sit and get marked</h3><p>Answer without seeing the key. Then see your mark, per-question feedback and the exact source for every answer.</p></article>
+      </div>
+    </section>
+  `;
+  bindHome();
+  if (typeof state.upload.uploading === "boolean" && state.upload.uploading) {
+    window.requestAnimationFrame(() => appEl.querySelector("#uploadSubmit")?.focus());
+  }
+}
+
+function allowedUploadFile(file) {
+  const allowed = state.health?.acceptedExtensions || [".pdf", ".pptx", ".docx", ".txt", ".md"];
+  return allowed.some((extension) => file.name.toLowerCase().endsWith(extension));
+}
+
+function bindHome() {
+  const fileInput = appEl.querySelector("#fileInput");
+  const form = appEl.querySelector("#uploadForm");
+  const dropzone = appEl.querySelector(".dropzone");
+  const titleInput = appEl.querySelector("#uploadTitleInput");
+  const subjectInput = appEl.querySelector("#uploadSubjectInput");
+
+  const acceptFiles = (fileList) => {
+    const incoming = Array.from(fileList || []);
+    if (!incoming.length) return;
+    const unsupported = incoming.find((file) => !allowedUploadFile(file));
+    if (unsupported) {
+      state.upload.error = `“${unsupported.name}” is not a supported file. Use PDF, PPTX, DOCX, TXT or Markdown.`;
+      state.upload.files = [];
+    } else if (incoming.length > 5) {
+      state.upload.error = "Choose up to 5 files at a time.";
+      state.upload.files = incoming.slice(0, 5);
+    } else {
+      state.upload.error = null;
+      state.upload.files = incoming;
+    }
+    state.upload.title = titleInput?.value || state.upload.title;
+    state.upload.subject = subjectInput?.value || state.upload.subject;
+    renderHome();
+  };
+
+  fileInput?.addEventListener("change", (event) => acceptFiles(event.target.files));
+  titleInput?.addEventListener("input", (event) => {
+    state.upload.title = event.target.value;
+  });
+  subjectInput?.addEventListener("input", (event) => {
+    state.upload.subject = event.target.value;
+  });
+  appEl.querySelectorAll("[data-remove-file]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const index = Number(button.dataset.removeFile);
+      state.upload.files.splice(index, 1);
+      state.upload.error = null;
+      renderHome();
+    });
+  });
+  appEl.querySelector("[data-scroll-top]")?.addEventListener("click", (event) => {
+    event.preventDefault();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    fileInput?.focus();
+  });
+  dropzone?.addEventListener("dragover", (event) => {
+    event.preventDefault();
+    if (!state.upload.uploading) dropzone.classList.add("is-over");
+  });
+  dropzone?.addEventListener("dragleave", () => dropzone.classList.remove("is-over"));
+  dropzone?.addEventListener("drop", (event) => {
+    event.preventDefault();
+    dropzone.classList.remove("is-over");
+    if (!state.upload.uploading) acceptFiles(event.dataTransfer.files);
+  });
+  form?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (state.upload.uploading) return;
+    state.upload.title = titleInput?.value || "";
+    state.upload.subject = subjectInput?.value || "";
+    if (!state.upload.files.length) {
+      state.upload.error = "Choose at least one file first.";
+      renderHome();
+      return;
+    }
+    const seq = state.seq;
+    state.upload.uploading = true;
+    state.upload.error = null;
+    renderHome();
+    try {
+      const formData = new FormData();
+      if (state.upload.title.trim()) formData.append("title", state.upload.title.trim());
+      if (state.upload.subject.trim()) formData.append("subject", state.upload.subject.trim());
+      for (const file of state.upload.files) formData.append("files", file, file.name);
+      const response = await fetch("/api/notebooks", { method: "POST", body: formData });
+      const data = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(data?.error || "The upload could not be read.");
+      if (seq !== state.seq) return;
+      state.upload = emptyUpload();
+      navigate(`notebook/${encodeURIComponent(data.id)}`);
+    } catch (error) {
+      if (seq !== state.seq) return;
+      state.upload.uploading = false;
+      state.upload.error = error.message || "The upload could not be read.";
+      renderHome();
+      appEl.querySelector("#uploadError")?.scrollIntoView({ block: "nearest" });
+    }
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Notebook                                                            */
+/* ------------------------------------------------------------------ */
+
+function fileSummaryTemplate(file) {
+  return `
+    <div class="file-summary">
+      <span class="file-kind">${esc(file.kind.toUpperCase())}</span>
+      <div><strong>${esc(file.name)}</strong><span>${file.unitCount} ${esc(file.unit || "sections")} · ${formatBytes(file.bytes)}</span></div>
+    </div>
+  `;
+}
+
+function sourceListTemplate(sources) {
+  return sources
+    .map(
+      (source) => `
+        <details class="source-block">
+          <summary>
+            <span class="source-id">${esc(source.id)}</span>
+            <span class="source-locator">${esc(source.fileName || "Source")} · ${esc(source.locator)}</span>
+            <span class="source-preview">${esc(clip(source.text, 96))}</span>
+          </summary>
+          <div class="source-text">${esc(source.text)}</div>
+        </details>
+      `
+    )
+    .join("");
+}
+
+function sourcesTabTemplate(data) {
+  const files = data.files || [];
+  return `
+    <div class="tab-head">
+      <div>
+        <p class="kicker">Step 1 · Source map</p>
+        <h2>What Marked extracted</h2>
+        <p class="lede">Every later answer points back to one of these passages. Open any row to read the text that was extracted.</p>
+      </div>
+      <a class="btn btn-outline" href="#/notebook/${encodeURIComponent(data.notebook.id)}/brief">Study brief <span aria-hidden="true">→</span></a>
+    </div>
+    <div class="file-row">${files.map(fileSummaryTemplate).join("")}</div>
+    <div class="source-list">${sourceListTemplate(data.sources)}</div>
+    ${
+      !data.brief
+        ? `<div class="next-card">
+            <div><span class="kicker">Next</span><h3>Turn these sources into something you can study from.</h3><p>A concise brief with the key ideas, formulas and citations.</p></div>
+            <a class="btn btn-primary" href="#/notebook/${encodeURIComponent(data.notebook.id)}/brief">Open study brief <span aria-hidden="true">→</span></a>
+          </div>`
+        : ""
+    }
+  `;
+}
+
+function briefSectionTemplate(section) {
+  return `
+    <section class="brief-section">
+      <div class="brief-section-head">
+        <h3>${esc(section.heading)}</h3>
+        <span class="citations">${citationChips(section.sourceIds)}</span>
+      </div>
+      <p class="brief-summary">${esc(section.summary)}</p>
+      ${section.formula ? `<div class="formula" data-tex="${esc(section.formula)}">${esc(section.formula)}</div>` : ""}
+      <ul class="brief-bullets">${section.bullets.map((bullet) => `<li>${esc(bullet)}</li>`).join("")}</ul>
+    </section>
+  `;
+}
+
+function briefDiagramTemplate(diagram) {
+  if (!diagram) return "";
+  if (diagram.type === "plot") return plotDiagramTemplate(diagram);
+  if (diagram.type === "scene3d") return scene3dDiagramTemplate(diagram);
+  if (!["flow", "compare"].includes(diagram.type)) return "";
+  const caption = diagram.caption
+    ? `<p class="visual-caption">${esc(diagram.caption)}</p>`
+    : "";
+
+  if (diagram.type === "flow") {
+    const steps = Array.isArray(diagram.steps) ? diagram.steps : [];
+    if (steps.length < 2) return "";
+    return `
+      <figure class="visual-note visual-flow" style="--visual-cols:${steps.length}">
+        <figcaption class="visual-head">
+          <div>
+            <p class="kicker">Visual note · Process flow</p>
+            <h3>${esc(diagram.title)}</h3>
+            ${caption}
+          </div>
+          <span class="visual-count">${steps.length} steps</span>
+        </figcaption>
+        <ol class="visual-flow-list">
+          ${steps
+            .map(
+              (step, index) => `
+                <li class="visual-step">
+                  <div class="visual-step-top">
+                    <span class="visual-step-index">${String(index + 1).padStart(2, "0")}</span>
+                    <span class="visual-step-label">${esc(step.label)}</span>
+                  </div>
+                  <p>${esc(step.detail)}</p>
+                  <span class="citations">${citationChips(step.sourceIds)}</span>
+                </li>
+              `
+            )
+            .join("")}
+        </ol>
+        ${diagram.cycle ? `<p class="visual-cycle"><span aria-hidden="true">↺</span> The process then repeats from the first step.</p>` : ""}
+      </figure>
+    `;
+  }
+
+  const columns = Array.isArray(diagram.columns) ? diagram.columns : [];
+  if (columns.length < 2) return "";
+  return `
+    <figure class="visual-note visual-compare" style="--visual-cols:${columns.length}">
+      <figcaption class="visual-head">
+        <div>
+          <p class="kicker">Visual note · Side by side</p>
+          <h3>${esc(diagram.title)}</h3>
+          ${caption}
+        </div>
+        <span class="visual-count">${columns.length} concepts</span>
+      </figcaption>
+      <div class="visual-compare-grid">
+        ${columns
+          .map(
+            (column) => `
+              <section class="visual-column">
+                <h4>${esc(column.heading)}</h4>
+                <ul>${(column.items || []).map((item) => `<li>${esc(item)}</li>`).join("")}</ul>
+                <span class="citations">${citationChips(column.sourceIds)}</span>
+              </section>
+            `
+          )
+          .join("")}
+      </div>
+    </figure>
+  `;
+}
+
+const PLOT_COLORS = ["#abff02", "#72ddc6", "#f4e4a5", "#ff9c69"];
+const PLOT_WIDTH = 860;
+const PLOT_HEIGHT = 430;
+const PLOT_MARGIN = { top: 30, right: 28, bottom: 67, left: 76 };
+
+function plotFormatNumber(value, step = 1) {
+  const absolute = Math.abs(value);
+  if (absolute >= 1000000) return `${Number((value / 1000000).toFixed(1))}M`;
+  if (absolute >= 1000) return `${Number((value / 1000).toFixed(1))}k`;
+  if (step > 0 && step < 1) {
+    const decimals = Math.min(4, Math.max(0, Math.ceil(-Math.log10(step))));
+    return String(Number(value.toFixed(decimals)));
+  }
+  return String(Number(value.toFixed(absolute < 1 ? 2 : 0)));
+}
+
+function plotTicks(min, max, count = 5) {
+  let low = Number(min);
+  let high = Number(max);
+  if (!Number.isFinite(low) || !Number.isFinite(high)) return { min: 0, max: 1, ticks: [0, 1], step: 1 };
+  if (low === high) {
+    high = low + 1;
+    low -= 1;
+  }
+  const rough = (high - low) / Math.max(1, count - 1);
+  const magnitude = 10 ** Math.floor(Math.log10(rough));
+  const normalized = rough / magnitude;
+  const step =
+    (normalized <= 1 ? 1 : normalized <= 2 ? 2 : normalized <= 2.5 ? 2.5 : normalized <= 5 ? 5 : 10) *
+    magnitude;
+  const start = Math.floor(low / step) * step;
+  const end = Math.ceil(high / step) * step;
+  const ticks = [];
+  for (let value = start, guard = 0; value <= end + step * 1e-8 && guard < 30; value += step, guard += 1) {
+    ticks.push(Number(value.toPrecision(12)));
+  }
+  return { min: start, max: end, ticks, step };
+}
+
+function plotSvg(plot) {
+  const { width, height, top, right, bottom, left } = {
+    width: PLOT_WIDTH,
+    height: PLOT_HEIGHT,
+    ...PLOT_MARGIN
+  };
+  const innerW = width - left - right;
+  const innerH = height - top - bottom;
+  const chart = plot.chart;
+  let yDomain;
+  let xDomain;
+  const parts = [];
+
+  function yScale(value, domain) {
+    return top + (1 - (value - domain.min) / (domain.max - domain.min)) * innerH;
+  }
+  function xScale(value, domain) {
+    return left + ((value - domain.min) / (domain.max - domain.min)) * innerW;
+  }
+  function grid(value, domain, label) {
+    const y = yScale(value, domain);
+    parts.push(`<line class="plot-gridline" x1="${left}" y1="${y.toFixed(1)}" x2="${width - right}" y2="${y.toFixed(1)}"></line>`);
+    parts.push(`<text class="plot-tick" x="${left - 12}" y="${(y + 4).toFixed(1)}" text-anchor="end">${esc(label)}</text>`);
+  }
+  function axisTitles() {
+    parts.push(`<text class="plot-axis-label" x="${left + innerW / 2}" y="${height - 12}" text-anchor="middle">${esc(plot.xLabel)}</text>`);
+    parts.push(
+      `<text class="plot-axis-label" transform="rotate(-90 18 ${top + innerH / 2})" x="18" y="${top + innerH / 2}" text-anchor="middle">${esc(plot.yLabel)}</text>`
+    );
+    parts.push(`<line class="plot-axisline" x1="${left}" y1="${top + innerH}" x2="${width - right}" y2="${top + innerH}"></line>`);
+  }
+
+  if (chart === "bar") {
+    const bars = plot.bars || [];
+    const values = bars.map((bar) => bar.value);
+    yDomain = plotTicks(
+      plot.yMin ?? Math.min(0, ...values),
+      plot.yMax ?? Math.max(0, ...values),
+      5
+    );
+    for (const value of yDomain.ticks) grid(value, yDomain, plotFormatNumber(value, yDomain.step));
+    const slot = innerW / bars.length;
+    const barWidth = Math.min(64, slot * 0.58);
+    const baseY = Math.min(top + innerH, Math.max(top, yScale(0, yDomain)));
+    bars.forEach((bar, index) => {
+      const center = left + slot * (index + 0.5);
+      const yValue = yScale(bar.value, yDomain);
+      const y = Math.min(baseY, yValue);
+      const barHeight = Math.max(1, Math.abs(baseY - yValue));
+      parts.push(
+        `<rect class="plot-bar" x="${(center - barWidth / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${barWidth.toFixed(1)}" height="${barHeight.toFixed(1)}" fill="${PLOT_COLORS[index % PLOT_COLORS.length]}"></rect>`
+      );
+      parts.push(
+        `<text class="plot-value" x="${center.toFixed(1)}" y="${(bar.value >= 0 ? y - 8 : y + barHeight + 14).toFixed(1)}" text-anchor="middle">${esc(plotFormatNumber(bar.value, 0.01))}</text>`
+      );
+      parts.push(
+        `<text class="plot-tick plot-bar-label" x="${center.toFixed(1)}" y="${top + innerH + 20}" text-anchor="end" transform="rotate(-26 ${center.toFixed(1)} ${top + innerH + 20})">${esc(clip(bar.label, 24))}</text>`
+      );
+    });
+    axisTitles();
+  } else {
+    const series = plot.series || [];
+    const guides = plot.guides || [];
+    const xs = series.flatMap((item) => item.points.map((point) => point.x));
+    const ys = series.flatMap((item) => item.points.map((point) => point.y));
+    guides.forEach((guide) => {
+      xs.push(guide.from[0], guide.to[0]);
+      ys.push(guide.from[1], guide.to[1]);
+    });
+    if (plot.xMin !== undefined) xs.push(plot.xMin);
+    if (plot.xMax !== undefined) xs.push(plot.xMax);
+    if (plot.yMin !== undefined) ys.push(plot.yMin);
+    if (plot.yMax !== undefined) ys.push(plot.yMax);
+    xDomain = plotTicks(plot.xMin ?? Math.min(...xs), plot.xMax ?? Math.max(...xs), 5);
+    yDomain = plotTicks(plot.yMin ?? Math.min(...ys), plot.yMax ?? Math.max(...ys), 5);
+    for (const value of yDomain.ticks) grid(value, yDomain, plotFormatNumber(value, yDomain.step));
+    for (const value of xDomain.ticks) {
+      const x = xScale(value, xDomain);
+      parts.push(`<line class="plot-gridline" x1="${x.toFixed(1)}" y1="${top}" x2="${x.toFixed(1)}" y2="${top + innerH}"></line>`);
+      parts.push(`<text class="plot-tick" x="${x.toFixed(1)}" y="${top + innerH + 20}" text-anchor="middle">${esc(plotFormatNumber(value, xDomain.step))}</text>`);
+    }
+    for (const guide of guides) {
+      const x1 = xScale(guide.from[0], xDomain);
+      const y1 = yScale(guide.from[1], yDomain);
+      const x2 = xScale(guide.to[0], xDomain);
+      const y2 = yScale(guide.to[1], yDomain);
+      parts.push(`<line class="plot-guide" x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}"></line>`);
+      if (guide.label) {
+        parts.push(`<text class="plot-guide-label" x="${((x1 + x2) / 2).toFixed(1)}" y="${((y1 + y2) / 2 - 9).toFixed(1)}" text-anchor="middle">${esc(guide.label)}</text>`);
+      }
+    }
+    series.forEach((item, index) => {
+      const color = PLOT_COLORS[index % PLOT_COLORS.length];
+      const points = item.points.map((point) => ({
+        x: xScale(point.x, xDomain),
+        y: yScale(point.y, yDomain)
+      }));
+      if (chart === "line") {
+        parts.push(
+          `<polyline class="plot-line" points="${points.map((point) => `${point.x.toFixed(1)},${point.y.toFixed(1)}`).join(" ")}" fill="none" stroke="${color}"></polyline>`
+        );
+      }
+      for (const point of points) {
+        parts.push(
+          `<circle class="plot-point" cx="${point.x.toFixed(1)}" cy="${point.y.toFixed(1)}" r="${chart === "line" ? 3.2 : 4.2}" fill="${color}"></circle>`
+        );
+      }
+    });
+    axisTitles();
+  }
+
+  return `<svg class="plot-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="${esc(plot.title)}" preserveAspectRatio="xMidYMid meet"><title>${esc(plot.title)}</title>${parts.join("")}</svg>`;
+}
+
+function plotDiagramTemplate(plot) {
+  const caption = plot.caption ? `<p class="visual-caption">${esc(plot.caption)}</p>` : "";
+  const chartLabel = { bar: "Bar chart", line: "Line plot", scatter: "Scatter plot" }[plot.chart] || "Plot";
+  const countLabel = plot.chart === "bar"
+    ? `${(plot.bars || []).length} bars`
+    : `${(plot.series || []).length} series`;
+  const legend = plot.chart === "bar"
+    ? ""
+    : `<div class="visual-plot-legend">${(plot.series || [])
+        .map(
+          (series, index) =>
+            `<span><i style="--plot-color:${PLOT_COLORS[index % PLOT_COLORS.length]}"></i>${esc(series.label)}</span>`
+        )
+        .join("")}</div>`;
+  return `
+    <figure class="visual-note visual-plot">
+      <figcaption class="visual-head">
+        <div>
+          <p class="kicker">Visual note · ${esc(chartLabel)}</p>
+          <h3>${esc(plot.title)}</h3>
+          ${caption}
+        </div>
+        <span class="visual-count">${esc(countLabel)}</span>
+      </figcaption>
+      ${legend}
+      <div class="visual-plot-scroll">${plotSvg(plot)}</div>
+      <div class="visual-plot-source"><span class="citations">${citationChips(plot.sourceIds)}</span></div>
+    </figure>
+  `;
+}
+
+const SCENE3D_PRESET_NAMES = {
+  atom: "Atom",
+  solar_system: "Solar system",
+  cell: "Cell",
+  volcano: "Volcano"
+};
+
+function scene3dDiagramTemplate(scene) {
+  const caption = scene.caption ? `<p class="visual-caption">${esc(scene.caption)}</p>` : "";
+  const presetName = SCENE3D_PRESET_NAMES[scene.preset] || "3D model";
+  const labels = Array.isArray(scene.labels) ? scene.labels : [];
+  return `
+    <figure class="visual-note visual-scene3d">
+      <figcaption class="visual-head">
+        <div>
+          <p class="kicker">Visual note · Interactive 3D</p>
+          <h3>${esc(scene.title)}</h3>
+          ${caption}
+        </div>
+        <span class="visual-count">Preset · ${esc(presetName)}</span>
+      </figcaption>
+      <div
+        class="visual-3d-stage"
+        data-visual3d="${esc(JSON.stringify(scene))}"
+        tabindex="0"
+        role="group"
+        aria-label="${esc(`${scene.title}. ${scene.caption || "A 3D study model."} Drag or use arrow keys to rotate.`)}"
+      >
+        <canvas class="visual-3d-canvas" aria-hidden="true"></canvas>
+        <div class="visual-3d-pins" aria-hidden="true"></div>
+        <p class="visual-3d-fallback" hidden>3D view unavailable in this browser. The labelled parts below still explain the model.</p>
+        <span class="visual-3d-hint" aria-hidden="true">Drag to rotate · scroll to zoom</span>
+      </div>
+      <ol class="visual-3d-labels">
+        ${labels
+          .map(
+            (label, index) => `
+              <li class="visual-3d-label">
+                <span class="visual-3d-label-index">${String(index + 1).padStart(2, "0")}</span>
+                <div class="visual-3d-label-copy">
+                  <strong>${esc(label.label)}</strong>
+                  ${label.detail ? `<p>${esc(label.detail)}</p>` : ""}
+                  <span class="citations">${citationChips(label.sourceIds)}</span>
+                </div>
+              </li>
+            `
+          )
+          .join("")}
+      </ol>
+    </figure>
+  `;
+}
+
+function seededRandom(seed) {
+  let value = Math.abs(Number(seed) || 1) % 2147483647 || 1;
+  return () => {
+    value = (value * 16807) % 2147483647;
+    return (value - 1) / 2147483646;
+  };
+}
+
+function buildThreePreset(spec, THREE) {
+  const group = new THREE.Group();
+  const anchors = {};
+  const add = (geometry, material, position = [0, 0, 0], rotation = [0, 0, 0], scale = null) => {
+    const object = new THREE.Mesh(geometry, material);
+    object.position.set(...position);
+    object.rotation.set(...rotation);
+    if (scale) object.scale.set(...scale);
+    group.add(object);
+    return object;
+  };
+
+  if (spec.preset === "atom") {
+    const electronCount = Number.isInteger(spec.params?.electronCount)
+      ? spec.params.electronCount
+      : 8;
+    const shellCounts =
+      electronCount <= 2
+        ? [electronCount]
+        : electronCount <= 10
+          ? [2, electronCount - 2]
+          : [2, 8, electronCount - 10];
+    const protonMaterial = new THREE.MeshStandardMaterial({
+      color: 0xabff02,
+      emissive: 0x314d00,
+      emissiveIntensity: 0.35,
+      roughness: 0.38,
+      metalness: 0.12
+    });
+    const neutronMaterial = new THREE.MeshStandardMaterial({
+      color: 0xe4eee0,
+      roughness: 0.52,
+      metalness: 0.06
+    });
+    const nucleonGeometry = new THREE.SphereGeometry(0.2, 20, 16);
+    const nucleons = [];
+    for (let index = 0; index < 8; index += 1) {
+      const y = 1 - ((index + 0.5) / 8) * 2;
+      const radius = Math.sqrt(Math.max(0, 1 - y * y)) * 0.3;
+      const angle = index * 2.399963;
+      const mesh = add(
+        nucleonGeometry,
+        index % 2 === 0 ? protonMaterial : neutronMaterial,
+        [Math.cos(angle) * radius, y * 0.3, Math.sin(angle) * radius]
+      );
+      nucleons.push(mesh);
+    }
+    add(
+      new THREE.SphereGeometry(0.32, 24, 18),
+      new THREE.MeshBasicMaterial({
+        color: 0xabff02,
+        transparent: true,
+        opacity: 0.13,
+        depthWrite: false
+      })
+    );
+    group.add(new THREE.PointLight(0xabff02, 8, 4));
+
+    const electronGeometry = new THREE.SphereGeometry(0.065, 12, 10);
+    const electronMaterial = new THREE.MeshStandardMaterial({
+      color: 0xabff02,
+      emissive: 0x9edb00,
+      emissiveIntensity: 1.8,
+      roughness: 0.3
+    });
+    let maximumRadius = 0;
+    let firstElectron = null;
+    shellCounts.forEach((count, shellIndex) => {
+      const radius = 1.25 + shellIndex * 0.7;
+      maximumRadius = Math.max(maximumRadius, radius);
+      add(
+        new THREE.TorusGeometry(radius, 0.012, 6, 100),
+        new THREE.MeshBasicMaterial({
+          color: 0xabff02,
+          transparent: true,
+          opacity: 0.4,
+          depthWrite: false
+        }),
+        [0, 0, 0],
+        [Math.PI / 2, 0, 0]
+      );
+      for (let electronIndex = 0; electronIndex < count; electronIndex += 1) {
+        const angle = (electronIndex / count) * Math.PI * 2 + shellIndex * 0.6;
+        const position = [
+          Math.cos(angle) * radius,
+          Math.sin(angle * 2 + shellIndex) * 0.06,
+          Math.sin(angle) * radius
+        ];
+        add(electronGeometry, electronMaterial, position);
+        if (!firstElectron) firstElectron = new THREE.Vector3(...position);
+      }
+    });
+    anchors.nucleus = new THREE.Vector3(0, 0, 0);
+    anchors.proton = nucleons[0].position.clone();
+    anchors.neutron = nucleons[1].position.clone();
+    anchors.shell = new THREE.Vector3(
+      Math.cos(2.2) * maximumRadius,
+      0.14,
+      Math.sin(2.2) * maximumRadius
+    );
+    anchors.electron = firstElectron || new THREE.Vector3(maximumRadius, 0, 0);
+    return {
+      group,
+      anchors,
+      cameraDistance: Math.max(6.3, maximumRadius * 2.9 + 1.1),
+      targetY: 0
+    };
+  }
+
+  if (spec.preset === "solar_system") {
+    const planetCount = Number.isInteger(spec.params?.planetCount) ? spec.params.planetCount : 4;
+    const starMaterial = new THREE.MeshStandardMaterial({
+      color: 0xffefad,
+      emissive: 0xffb62d,
+      emissiveIntensity: 1.6,
+      roughness: 0.45,
+      metalness: 0.05
+    });
+    add(new THREE.SphereGeometry(0.58, 32, 24), starMaterial);
+    add(
+      new THREE.SphereGeometry(0.76, 24, 18),
+      new THREE.MeshBasicMaterial({
+        color: 0xffd75e,
+        transparent: true,
+        opacity: 0.07,
+        depthWrite: false
+      })
+    );
+    group.add(new THREE.PointLight(0xffc45a, 32, 16));
+    anchors.star = new THREE.Vector3(0, 0, 0);
+    const planetColors = [0xabff02, 0x65d9c3, 0xf4e5a3, 0xff9d5c, 0xa6c9ff, 0xc0abff];
+    let maximumRadius = 0;
+    for (let index = 0; index < planetCount; index += 1) {
+      const radius = 1.3 + index * 0.68;
+      maximumRadius = Math.max(maximumRadius, radius);
+      add(
+        new THREE.TorusGeometry(radius, 0.008, 6, 120),
+        new THREE.MeshBasicMaterial({
+          color: 0xabff02,
+          transparent: true,
+          opacity: 0.25,
+          depthWrite: false
+        }),
+        [0, 0, 0],
+        [Math.PI / 2, 0, 0]
+      );
+      const angle = index * 1.55 + 0.35;
+      const x = Math.cos(angle) * radius;
+      const z = Math.sin(angle) * radius;
+      const planet = add(
+        new THREE.SphereGeometry(0.12 + (index % 3) * 0.035, 24, 18),
+        new THREE.MeshStandardMaterial({
+          color: planetColors[index % planetColors.length],
+          roughness: 0.52,
+          metalness: 0.05,
+          emissive: planetColors[index % planetColors.length],
+          emissiveIntensity: 0.12
+        }),
+        [x, 0.04, z]
+      );
+      anchors[`planet_${index + 1}`] = planet.position.clone();
+      if (index < 3) anchors[`orbit_${index + 1}`] = new THREE.Vector3(radius, 0.07, 0.02);
+    }
+    const random = seededRandom(42);
+    const starPositions = [];
+    for (let index = 0; index < 190; index += 1) {
+      const radius = 10 + random() * 12;
+      const phi = Math.acos(1 - 2 * random());
+      const theta = random() * Math.PI * 2;
+      starPositions.push(
+        radius * Math.sin(phi) * Math.cos(theta),
+        radius * Math.cos(phi),
+        radius * Math.sin(phi) * Math.sin(theta)
+      );
+    }
+    const starsGeometry = new THREE.BufferGeometry();
+    starsGeometry.setAttribute("position", new THREE.Float32BufferAttribute(starPositions, 3));
+    group.add(
+      new THREE.Points(
+        starsGeometry,
+        new THREE.PointsMaterial({
+          color: 0xcde6da,
+          size: 0.055,
+          transparent: true,
+          opacity: 0.55,
+          depthWrite: false
+        })
+      )
+    );
+    return {
+      group,
+      anchors,
+      cameraDistance: Math.max(9.1, maximumRadius * 2.9 + 1.3),
+      targetY: 0
+    };
+  }
+
+  if (spec.preset === "cell") {
+    add(
+      new THREE.SphereGeometry(2, 48, 32),
+      new THREE.MeshStandardMaterial({
+        color: 0x52c9b4,
+        roughness: 0.3,
+        metalness: 0.05,
+        transparent: true,
+        opacity: 0.14,
+        depthWrite: false
+      })
+    );
+    add(
+      new THREE.SphereGeometry(2.01, 24, 16),
+      new THREE.MeshBasicMaterial({
+        color: 0x8be9d3,
+        wireframe: true,
+        transparent: true,
+        opacity: 0.07,
+        depthWrite: false
+      })
+    );
+    add(
+      new THREE.SphereGeometry(1.85, 40, 26),
+      new THREE.MeshStandardMaterial({
+        color: 0x83c9a2,
+        transparent: true,
+        opacity: 0.06,
+        depthWrite: false,
+        roughness: 0.5
+      })
+    );
+    const nucleus = add(
+      new THREE.SphereGeometry(0.69, 40, 28),
+      new THREE.MeshStandardMaterial({
+        color: 0x99cf63,
+        emissive: 0x21330d,
+        emissiveIntensity: 0.32,
+        roughness: 0.42,
+        metalness: 0.04
+      }),
+      [0.25, 0.1, 0]
+    );
+    add(
+      new THREE.SphereGeometry(0.24, 24, 18),
+      new THREE.MeshStandardMaterial({
+        color: 0xabff02,
+        emissive: 0x5f9400,
+        emissiveIntensity: 0.45,
+        roughness: 0.4
+      }),
+      [0.43, 0.23, 0.38]
+    );
+    const mitochondrionPositions = [
+      [[-0.92, 0.52, 0.58], [0.3, 0.5, 0.5]],
+      [[-0.86, -0.54, 0.48], [-0.2, 0.2, -0.7]],
+      [[0.35, 0.96, -0.15], [0.8, 0.2, 0.3]],
+      [[0.92, -0.22, 0.66], [0.2, 0.4, 1]],
+      [[-0.18, -1.0, 0.45], [0.4, 0.5, 0.2]]
+    ];
+    const mitochondrionGeometry = new THREE.CapsuleGeometry(0.14, 0.38, 6, 16);
+    let firstMitochondrion = null;
+    mitochondrionPositions.forEach(([position, rotation], index) => {
+      const mesh = add(
+        mitochondrionGeometry,
+        new THREE.MeshStandardMaterial({
+          color: index % 2 === 0 ? 0xffb35c : 0x6ed6be,
+          roughness: 0.55,
+          metalness: 0.04,
+          emissive: index % 2 === 0 ? 0x5b2b08 : 0x0c3a32,
+          emissiveIntensity: 0.25
+        }),
+        position,
+        rotation
+      );
+      if (!firstMitochondrion) firstMitochondrion = mesh;
+    });
+    const ribosomeGeometry = new THREE.SphereGeometry(0.035, 8, 6);
+    const ribosomeMaterial = new THREE.MeshStandardMaterial({
+      color: 0xe7f1d8,
+      roughness: 0.6,
+      emissive: 0x1a2a14,
+      emissiveIntensity: 0.2
+    });
+    const random = seededRandom(17);
+    const ribosomes = [];
+    for (let index = 0; index < 42; index += 1) {
+      const phi = Math.acos(1 - 2 * random());
+      const theta = random() * Math.PI * 2;
+      const radius = 0.55 + random() * 1.0;
+      const ribosome = add(ribosomeGeometry, ribosomeMaterial, [
+        radius * Math.sin(phi) * Math.cos(theta),
+        radius * Math.cos(phi),
+        radius * Math.sin(phi) * Math.sin(theta)
+      ]);
+      ribosomes.push(ribosome);
+    }
+    anchors.membrane = new THREE.Vector3(1.1, 1.5, 0.8);
+    anchors.cytoplasm = new THREE.Vector3(-0.62, -0.58, 0.62);
+    anchors.nucleus = nucleus.position.clone().add(new THREE.Vector3(0.08, 0.03, 0.76));
+    anchors.mitochondrion = firstMitochondrion.position.clone().add(new THREE.Vector3(0, -0.08, 0.18));
+    anchors.ribosome = ribosomes[0].position.clone();
+    return { group, anchors, cameraDistance: 7.45, targetY: 0 };
+  }
+
+  // volcano
+  add(
+    new THREE.CircleGeometry(3.35, 64),
+    new THREE.MeshStandardMaterial({ color: 0x123d37, roughness: 1, metalness: 0 }),
+    [0, -1.67, 0],
+    [-Math.PI / 2, 0, 0]
+  );
+  add(
+    new THREE.CylinderGeometry(0.55, 2.25, 2.45, 72, 10, false),
+    new THREE.MeshStandardMaterial({
+      color: 0x3c6258,
+      roughness: 0.9,
+      metalness: 0.03,
+      flatShading: true,
+      transparent: true,
+      opacity: 0.7,
+      depthWrite: false
+    }),
+    [0, -0.37, 0]
+  );
+  add(
+    new THREE.TorusGeometry(0.56, 0.075, 12, 60),
+    new THREE.MeshStandardMaterial({
+      color: 0x80988a,
+      roughness: 0.72,
+      metalness: 0.08
+    }),
+    [0, 0.865, 0],
+    [Math.PI / 2, 0, 0]
+  );
+  add(
+    new THREE.CylinderGeometry(0.4, 0.4, 0.05, 48),
+    new THREE.MeshStandardMaterial({
+      color: 0xffae4f,
+      emissive: 0xff6a12,
+      emissiveIntensity: 1.6,
+      roughness: 0.45
+    }),
+    [0, 0.885, 0]
+  );
+  const lavaPoints = [
+    [0, -1.42, 0.1],
+    [0.02, -0.8, 0.14],
+    [0.03, -0.15, 0.18],
+    [0.06, 0.5, 0.12],
+    [0.11, 0.84, 0.06],
+    [0.36, 0.83, 0.18],
+    [0.85, 0.55, 0.35],
+    [1.25, 0.1, 0.55],
+    [1.6, -0.6, 0.8],
+    [1.85, -1.5, 1.0]
+  ].map((point) => new THREE.Vector3(...point));
+  const lavaCurve = new THREE.CatmullRomCurve3(lavaPoints, false, "catmullrom", 0.45);
+  add(
+    new THREE.TubeGeometry(lavaCurve, 84, 0.055, 8, false),
+    new THREE.MeshStandardMaterial({
+      color: 0xffb24a,
+      emissive: 0xff7016,
+      emissiveIntensity: 1.5,
+      roughness: 0.42
+    })
+  );
+  add(
+    new THREE.SphereGeometry(0.38, 28, 20),
+    new THREE.MeshStandardMaterial({
+      color: 0xffa14a,
+      emissive: 0xff6410,
+      emissiveIntensity: 1.5,
+      roughness: 0.45
+    }),
+    [0, -1.4, 0.15]
+  );
+  group.add(new THREE.PointLight(0xff7a1a, 17, 8));
+  const random = seededRandom(93);
+  const plumePositions = [];
+  for (let index = 0; index < 240; index += 1) {
+    const height = random();
+    const spread = 0.2 + height * 0.6;
+    plumePositions.push(
+      (random() - 0.5) * spread,
+      0.95 + height * 1.7,
+      (random() - 0.5) * spread
+    );
+  }
+  const plumeGeometry = new THREE.BufferGeometry();
+  plumeGeometry.setAttribute("position", new THREE.Float32BufferAttribute(plumePositions, 3));
+  group.add(
+    new THREE.Points(
+      plumeGeometry,
+      new THREE.PointsMaterial({
+        color: 0xd5dfd5,
+        size: 0.055,
+        transparent: true,
+        opacity: 0.5,
+        depthWrite: false
+      })
+    )
+  );
+  anchors.magma_chamber = new THREE.Vector3(-0.28, -1.4, 0.18);
+  anchors.vent = lavaPoints[2].clone();
+  anchors.crater = new THREE.Vector3(0, 0.86, 0.11);
+  anchors.lava_flow = lavaPoints[7].clone();
+  anchors.ash_plume = new THREE.Vector3(0.12, 2.05, 0);
+  return { group, anchors, cameraDistance: 8.15, targetY: -0.12 };
+}
+
+function mountVisual3d(stage, spec, THREE) {
+  const canvas = stage.querySelector(".visual-3d-canvas");
+  const pinsRoot = stage.querySelector(".visual-3d-pins");
+  if (!canvas || !pinsRoot) throw new Error("The 3D viewport is missing.");
+
+  const renderer = new THREE.WebGLRenderer({
+    canvas,
+    antialias: true,
+    alpha: true,
+    powerPreference: "high-performance"
+  });
+  renderer.setClearColor(0x000000, 0);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.08;
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 130);
+  const built = buildThreePreset(spec, THREE);
+  scene.add(built.group);
+  scene.add(new THREE.HemisphereLight(0xd9ffea, 0x031a17, 1.35));
+  const keyLight = new THREE.DirectionalLight(0xffffff, 2.35);
+  keyLight.position.set(4, 6, 5);
+  scene.add(keyLight);
+  const rimLight = new THREE.DirectionalLight(0x9bffda, 0.65);
+  rimLight.position.set(-5, 1, -3);
+  scene.add(rimLight);
+
+  let theta = spec.preset === "volcano" ? 0.45 : 0.68;
+  let phi = spec.preset === "atom" ? 1.1 : 1.14;
+  let distance = built.cameraDistance;
+  const target = new THREE.Vector3(0, built.targetY || 0, 0);
+  const minimumDistance = distance * 0.58;
+  const maximumDistance = distance * 1.62;
+  const pins = [];
+  (spec.labels || []).forEach((label, index) => {
+    const anchor = built.anchors[label.slot];
+    if (!anchor) return;
+    const pin = document.createElement("span");
+    pin.className = "visual-3d-pin";
+    pin.textContent = String(index + 1).padStart(2, "0");
+    pinsRoot.appendChild(pin);
+    pins.push({ pin, anchor });
+  });
+
+  function updateCamera() {
+    camera.position.set(
+      target.x + distance * Math.sin(phi) * Math.sin(theta),
+      target.y + distance * Math.cos(phi),
+      target.z + distance * Math.sin(phi) * Math.cos(theta)
+    );
+    camera.lookAt(target);
+  }
+
+  function updatePins() {
+    const width = stage.clientWidth || 1;
+    const height = stage.clientHeight || 1;
+    for (const item of pins) {
+      const projected = item.anchor.clone().project(camera);
+      const x = (projected.x * 0.5 + 0.5) * width;
+      const y = (-projected.y * 0.5 + 0.5) * height;
+      const inView = projected.z > -1 && projected.z < 1 && x >= 0 && x <= width && y >= 0 && y <= height;
+      item.pin.style.opacity = inView ? "1" : "0";
+      item.pin.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -50%)`;
+    }
+  }
+
+  function resize() {
+    const width = Math.max(1, stage.clientWidth);
+    const height = Math.max(1, stage.clientHeight);
+    renderer.setSize(width, height, false);
+    camera.aspect = width / height;
+    camera.updateProjectionMatrix();
+  }
+  const resizeObserver = new ResizeObserver(resize);
+  resizeObserver.observe(stage);
+  resize();
+
+  let visible = true;
+  const intersectionObserver =
+    typeof IntersectionObserver === "function"
+      ? new IntersectionObserver(
+          (entries) => {
+            visible = entries.some((entry) => entry.isIntersecting);
+          },
+          { threshold: 0.02 }
+        )
+      : null;
+  intersectionObserver?.observe(stage);
+
+  let dragging = false;
+  let pointerId = null;
+  let lastX = 0;
+  let lastY = 0;
+  const controller = new AbortController();
+  const { signal } = controller;
+  const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+
+  canvas.addEventListener(
+    "pointerdown",
+    (event) => {
+      dragging = true;
+      pointerId = event.pointerId;
+      lastX = event.clientX;
+      lastY = event.clientY;
+      stage.classList.add("is-dragging");
+      try {
+        canvas.setPointerCapture(event.pointerId);
+      } catch {
+        /* pointer capture is optional */
+      }
+    },
+    { signal }
+  );
+  canvas.addEventListener(
+    "pointermove",
+    (event) => {
+      if (!dragging) return;
+      theta -= (event.clientX - lastX) * 0.007;
+      phi = clamp(phi - (event.clientY - lastY) * 0.005, 0.3, 2.45);
+      lastX = event.clientX;
+      lastY = event.clientY;
+    },
+    { signal }
+  );
+  const finishPointer = (event) => {
+    if (!dragging) return;
+    dragging = false;
+    stage.classList.remove("is-dragging");
+    try {
+      if (pointerId !== null) canvas.releasePointerCapture(pointerId);
+    } catch {
+      /* ignore */
+    }
+    pointerId = null;
+    if (event?.pointerId === undefined) return;
+  };
+  canvas.addEventListener("pointerup", finishPointer, { signal });
+  canvas.addEventListener("pointercancel", finishPointer, { signal });
+  canvas.addEventListener(
+    "wheel",
+    (event) => {
+      event.preventDefault();
+      distance = clamp(distance * (1 + event.deltaY * 0.001), minimumDistance, maximumDistance);
+    },
+    { signal, passive: false }
+  );
+  stage.addEventListener(
+    "keydown",
+    (event) => {
+      const keys = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "+", "=", "-", "_"];
+      if (!keys.includes(event.key)) return;
+      event.preventDefault();
+      if (event.key === "ArrowLeft") theta -= 0.14;
+      if (event.key === "ArrowRight") theta += 0.14;
+      if (event.key === "ArrowUp") phi = clamp(phi - 0.1, 0.3, 2.45);
+      if (event.key === "ArrowDown") phi = clamp(phi + 0.1, 0.3, 2.45);
+      if (event.key === "+" || event.key === "=") distance = clamp(distance * 0.92, minimumDistance, maximumDistance);
+      if (event.key === "-" || event.key === "_") distance = clamp(distance / 0.92, minimumDistance, maximumDistance);
+    },
+    { signal }
+  );
+
+  const reduceMotion =
+    window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ?? false;
+  let lastTime = performance.now();
+  let frameId = 0;
+  function frame(now) {
+    frameId = window.requestAnimationFrame(frame);
+    if (!visible || document.hidden) return;
+    const delta = Math.min(0.05, Math.max(0, (now - lastTime) / 1000));
+    lastTime = now;
+    if (!dragging && !reduceMotion) theta += 0.115 * delta;
+    updateCamera();
+    renderer.render(scene, camera);
+    updatePins();
+  }
+  updateCamera();
+  renderer.render(scene, camera);
+  updatePins();
+  frameId = window.requestAnimationFrame(frame);
+  stage.classList.add("is-ready");
+
+  return () => {
+    window.cancelAnimationFrame(frameId);
+    resizeObserver.disconnect();
+    intersectionObserver?.disconnect();
+    controller.abort();
+    pinsRoot.replaceChildren();
+    const geometries = new Set();
+    const materials = new Set();
+    scene.traverse((object) => {
+      if (object.geometry) geometries.add(object.geometry);
+      const list = Array.isArray(object.material) ? object.material : object.material ? [object.material] : [];
+      list.forEach((material) => materials.add(material));
+    });
+    geometries.forEach((geometry) => geometry.dispose());
+    materials.forEach((material) => {
+      for (const value of Object.values(material)) {
+        if (value && typeof value === "object" && value.isTexture) value.dispose();
+      }
+      material.dispose();
+    });
+    renderer.dispose();
+    try {
+      renderer.forceContextLoss();
+    } catch {
+      /* ignore */
+    }
+    stage.classList.remove("is-dragging", "is-ready");
+  };
+}
+
+function cleanupVisual3d() {
+  if (visual3dCleanup) {
+    try {
+      visual3dCleanup();
+    } catch {
+      /* cleanup must never break navigation */
+    }
+    visual3dCleanup = null;
+  }
+}
+
+function showVisual3dFallback(stage) {
+  stage.classList.add("is-unavailable");
+  const fallback = stage.querySelector(".visual-3d-fallback");
+  if (fallback) fallback.hidden = false;
+}
+
+async function mountVisuals(root) {
+  cleanupVisual3d();
+  const stage = root.querySelector("[data-visual3d]");
+  if (!stage) return;
+  let spec;
+  try {
+    spec = JSON.parse(stage.dataset.visual3d || "{}");
+  } catch {
+    showVisual3dFallback(stage);
+    return;
+  }
+  let THREE;
+  try {
+    THREE = await import("/vendor/three/three.module.js");
+  } catch {
+    showVisual3dFallback(stage);
+    return;
+  }
+  if (!stage.isConnected) return;
+  try {
+    visual3dCleanup = mountVisual3d(stage, spec, THREE);
+  } catch (error) {
+    console.warn("[visual] 3D preview unavailable:", error?.message || error);
+    showVisual3dFallback(stage);
+  }
+}
+
+function briefDocumentTemplate(data) {
+  const brief = data.brief;
+  return `
+    <article class="brief-document">
+      <header class="brief-header">
+        <p class="kicker">Study brief · ${esc(data.notebook.subject || "General")}</p>
+        <h2>${esc(data.notebook.title)}</h2>
+        <p class="brief-overview">${esc(brief.overview)}</p>
+        ${brief.coverage?.truncated ? `<p class="inline-note">This notebook was longer than the generation window, so the brief used a selection of its source excerpts. Every citation still points to an original passage.</p>` : ""}
+      </header>
+      ${briefDiagramTemplate(brief.diagram)}
+      <div class="brief-sections">${brief.sections.map(briefSectionTemplate).join("")}</div>
+      ${
+        brief.keyTerms?.length
+          ? `<section class="key-terms-section">
+              <p class="kicker">Terms worth keeping</p>
+              <dl class="key-terms">
+                ${brief.keyTerms
+                  .map(
+                    (item) => `
+                      <div class="key-term">
+                        <dt>${esc(item.term)}</dt>
+                        <dd>${esc(item.definition)} <span class="citations">${citationChips(item.sourceIds)}</span></dd>
+                      </div>
+                    `
+                  )
+                  .join("")}
+              </dl>
+            </section>`
+          : ""
+      }
+      <footer class="brief-footer">
+        <span>Generated ${brief.model ? `with ${esc(brief.model)} · ` : ""}${formatDateTime(brief.generatedAt)}</span>
+        <div class="brief-actions">
+          ${aiEnabled() ? `<button class="text-button" type="button" data-action="generate-brief" data-label="Regenerate brief">Regenerate brief</button>` : ""}
+          <a class="btn btn-primary" href="#/notebook/${encodeURIComponent(data.notebook.id)}/exams">Build a mock exam <span aria-hidden="true">→</span></a>
+        </div>
+      </footer>
+    </article>
+  `;
+}
+
+function aiOffMessage() {
+  return "AI generation is offline. Add Azure endpoint, key and deployment in .env, restart the server, then come back.";
+}
+
+function briefTabTemplate(data) {
+  if (data.brief) return briefDocumentTemplate(data);
+  const offline = !aiEnabled();
+  return `
+    <div class="generate-panel">
+      <div class="generate-icon" aria-hidden="true">✦</div>
+      <p class="kicker">Step 2 · Study brief</p>
+      <h2>First, make the material clear.</h2>
+      <p class="generate-copy">
+        Marked will read the extracted passages and build a concise study brief:
+        the key ideas, useful formulas, definitions and a source reference for every section.
+      </p>
+      <button class="btn btn-primary btn-large" type="button" data-action="generate-brief" data-label="Generate study brief" ${offline ? "disabled" : ""}>
+        Generate study brief <span aria-hidden="true">→</span>
+      </button>
+      ${offline ? `<p class="inline-note">${esc(aiOffMessage())}</p>` : `<p class="inline-note">Uses ${esc(aiModelLabel())} · usually a few seconds.</p>`}
+    </div>
+  `;
+}
+
+function examSetupTemplate(data) {
+  const offline = !aiEnabled();
+  return `
+    <div class="exam-setup" aria-labelledby="newExamTitle">
+      <div class="exam-setup-copy">
+        <p class="kicker">Step 3 · New mock exam</p>
+        <h3 id="newExamTitle">Build a fresh exam</h3>
+        <p>New questions each time, built only from this notebook. Multiple-choice and calculation answers are marked automatically; written answers are marked against a rubric.</p>
+      </div>
+      <form id="createExamForm" class="exam-setup-form">
+        <label class="field">
+          <span>Questions</span>
+          <select id="questionCount" name="questionCount">
+            <option value="5">5 questions</option>
+            <option value="10" selected>10 questions</option>
+            <option value="15">15 questions</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Time limit</span>
+          <select id="durationMinutes" name="durationMinutes">
+            <option value="10">10 minutes</option>
+            <option value="20" selected>20 minutes</option>
+            <option value="30">30 minutes</option>
+            <option value="45">45 minutes</option>
+            <option value="60">60 minutes</option>
+          </select>
+        </label>
+        <button class="btn btn-primary" type="submit" ${offline ? "disabled" : ""}>Generate mock exam <span aria-hidden="true">→</span></button>
+      </form>
+      ${offline ? `<p class="inline-note">${esc(aiOffMessage())} The sample notebook below already has a ready exam you can sit now.</p>` : `<p class="inline-note">Marks: multiple choice 1 · calculation 2 · written answer 3.</p>`}
+    </div>
+  `;
+}
+
+function examRowTemplate(data, exam) {
+  const last = exam.attempts?.at(-1) || null;
+  const completed = exam.status === "completed" && last;
+  const action = completed
+    ? `<a class="btn btn-outline btn-small" href="#/notebook/${encodeURIComponent(data.notebook.id)}/result/${encodeURIComponent(exam.id)}/${encodeURIComponent(last.id)}">View result</a>`
+    : `<a class="btn btn-primary btn-small" href="#/notebook/${encodeURIComponent(data.notebook.id)}/exam/${encodeURIComponent(exam.id)}">Start exam <span aria-hidden="true">→</span></a>`;
+  return `
+    <article class="exam-row ${completed ? "is-completed" : ""}">
+      <div class="exam-row-main">
+        <div class="exam-row-title">
+          <span class="exam-number">${esc(exam.title)}</span>
+          ${completed ? `<span class="badge is-good">Marked</span>` : `<span class="badge is-neutral">Ready</span>`}
+        </div>
+        <p>${exam.questionCount} questions · ${exam.totalMarks} marks · ${exam.durationMinutes} min · created ${formatDate(exam.createdAt)}</p>
+      </div>
+      ${completed ? `<div class="exam-row-mark"><strong>${last.marksEarned}/${last.totalMarks}</strong><span>${percentText(last.percentage)}</span></div>` : ""}
+      <div class="exam-row-action">${action}</div>
+    </article>
+  `;
+}
+
+function examsTabTemplate(data) {
+  const exams = [...(data.exams || [])].reverse();
+  return `
+    <div class="tab-head">
+      <div>
+        <p class="kicker">Step 3 · Mock exams</p>
+        <h2>Sit a real exam.</h2>
+        <p class="lede">Start with an empty answer sheet. The marking — and the explanations — come after you submit.</p>
+      </div>
+    </div>
+    ${examSetupTemplate(data)}
+    <div class="exam-history">
+      <div class="subhead-row"><h3>${exams.length ? "Exam history" : "No exams yet"}</h3>${data.notebook.isDemo ? `<span class="sample-note">Sample notebook · ready to try</span>` : ""}</div>
+      ${
+        exams.length
+          ? exams.map((exam) => examRowTemplate(data, exam)).join("")
+          : `<p class="empty-inline">Once an exam is generated, it appears here. The sample notebook already includes one so you can try the full flow offline.</p>`
+      }
+    </div>
+  `;
+}
+
+function renderNotebook(data, tab) {
+  cleanupVisual3d();
+  const nb = data.notebook;
+  document.title = `${nb.title} — Marked`;
+  const tabs = [
+    { key: "sources", label: "Sources", href: `#/notebook/${encodeURIComponent(nb.id)}` },
+    { key: "brief", label: "Study brief", href: `#/notebook/${encodeURIComponent(nb.id)}/brief` },
+    { key: "exams", label: "Mock exams", href: `#/notebook/${encodeURIComponent(nb.id)}/exams` }
+  ];
+  const body =
+    tab === "brief" ? briefTabTemplate(data) : tab === "exams" ? examsTabTemplate(data) : sourcesTabTemplate(data);
+  const metaParts = [
+    `${nb.sourceCount} ${plural(nb.sourceCount, "source")}`,
+    `${nb.unitCount} ${plural(nb.unitCount, "section")} extracted`,
+    `added ${formatDate(nb.createdAt)}`
+  ];
+  const remaining = daysUntil(nb.examDate);
+  if (remaining !== null && remaining >= 0) {
+    metaParts.push(remaining === 0 ? "exam today" : `${remaining} ${plural(remaining, "day")} to exam`);
+  }
+
+  appEl.innerHTML = `
+    <section class="notebook-view shell">
+      <div class="page-top">
+        <a class="back-link" href="#/"><span aria-hidden="true">←</span> Library</a>
+        <span class="page-top-meta">${nb.isDemo ? "Sample notebook" : "Notebook"}</span>
+      </div>
+      <header class="notebook-head">
+        <div>
+          <div class="notebook-head-kicker">
+            <span class="subject-pill">${esc(nb.subject || "General")}</span>
+            ${nb.isDemo ? `<span class="sample-pill">Sample · works offline</span>` : ""}
+          </div>
+          <h1>${esc(nb.title)}</h1>
+          <p class="notebook-meta">${metaParts.join(" · ")}</p>
+        </div>
+        ${nb.isDemo
+          ? `<button class="btn btn-outline btn-small" type="button" data-action="reset-demo">Reset sample</button>`
+          : `<button class="btn btn-small btn-danger-ghost" type="button" data-action="delete-notebook">Delete notebook</button>`}
+      </header>
+      <nav class="notebook-tabs" aria-label="Notebook sections">
+        ${tabs
+          .map(
+            (item) => `
+              <a class="notebook-tab ${item.key === tab ? "is-active" : ""}" href="${item.href}" ${item.key === tab ? 'aria-current="page"' : ""}>
+                ${esc(item.label)}${item.key === "brief" && data.brief ? `<span class="tab-mark" aria-label="ready">✓</span>` : ""}${item.key === "exams" && data.exams.length ? `<span class="tab-count">${data.exams.length}</span>` : ""}
+              </a>
+            `
+          )
+          .join("")}
+      </nav>
+      ${nb.isDemo ? `<div class="notice notice-info">This is a small sample notebook. Its brief and exam are included so you can try the complete flow without an API key.</div>` : ""}
+      <div class="notice notice-error" id="notebookError" role="alert" hidden></div>
+      <div class="notebook-body">${body}</div>
+    </section>
+  `;
+  renderMath(appEl);
+  void mountVisuals(appEl);
+  bindNotebook(data, tab);
+}
+
+function showNotebookError(message) {
+  const box = appEl.querySelector("#notebookError");
+  if (!box) return;
+  box.textContent = message;
+  box.hidden = false;
+  box.scrollIntoView({ block: "nearest" });
+}
+
+function hideNotebookError() {
+  const box = appEl.querySelector("#notebookError");
+  if (box) box.hidden = true;
+}
+
+async function loadNotebookIntoView(id, tab) {
+  const data = await api(`/api/notebooks/${encodeURIComponent(id)}`);
+  state.currentNotebook = data;
+  state.sourceLookup = Object.fromEntries(data.sources.map((source) => [source.id, source]));
+  renderNotebook(data, tab);
+}
+
+function setButtonBusy(button, busyLabel) {
+  if (!button) return;
+  button.disabled = true;
+  button.classList.add("is-busy");
+  button.innerHTML = `<span class="btn-spinner" aria-hidden="true"></span>${esc(busyLabel)}`;
+}
+
+function resetButton(button, label) {
+  if (!button) return;
+  button.disabled = false;
+  button.classList.remove("is-busy");
+  button.textContent = label;
+}
+
+function bindNotebook(data, tab) {
+  const id = data.notebook.id;
+  const seq = state.seq;
+  appEl.querySelectorAll("[data-action='generate-brief']").forEach((button) => {
+    button.addEventListener("click", async () => {
+      if (button.disabled) return;
+      hideNotebookError();
+      const label = button.dataset.label || "Generate study brief";
+      if (data.brief && !window.confirm("Replace the current study brief with a fresh one?")) return;
+      setButtonBusy(button, "Writing your brief…");
+      try {
+        await api(`/api/notebooks/${encodeURIComponent(id)}/brief`, {
+          method: "POST",
+          headers: JSON_HEADERS,
+          body: "{}"
+        });
+        if (seq !== state.seq) return;
+        await loadNotebookIntoView(id, "brief");
+        window.scrollTo({ top: 0, behavior: "instant" });
+      } catch (error) {
+        if (seq !== state.seq) return;
+        showNotebookError(error.message || "The study brief could not be generated.");
+        resetButton(button, label);
+      }
+    });
+  });
+
+  const examForm = appEl.querySelector("#createExamForm");
+  examForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!aiEnabled()) return;
+    hideNotebookError();
+    const button = examForm.querySelector("button[type='submit']");
+    const label = button.innerHTML;
+    const questionCount = Number(appEl.querySelector("#questionCount").value);
+    const durationMinutes = Number(appEl.querySelector("#durationMinutes").value);
+    setButtonBusy(button, "Writing your exam…");
+    try {
+      const result = await api(`/api/notebooks/${encodeURIComponent(id)}/exams`, {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ questionCount, durationMinutes })
+      });
+      if (seq !== state.seq) return;
+      navigate(`notebook/${encodeURIComponent(id)}/exam/${encodeURIComponent(result.examId)}`);
+    } catch (error) {
+      if (seq !== state.seq) return;
+      button.disabled = false;
+      button.classList.remove("is-busy");
+      button.innerHTML = label;
+      showNotebookError(error.message || "The mock exam could not be generated.");
+    }
+  });
+
+  appEl.querySelector("[data-action='reset-demo']")?.addEventListener("click", async (event) => {
+    if (!window.confirm("Reset the sample notebook? This clears any sample exam attempt and restores its original brief and exam.")) return;
+    const button = event.currentTarget;
+    setButtonBusy(button, "Resetting…");
+    try {
+      await api("/api/demo/reset", { method: "POST", headers: JSON_HEADERS, body: "{}" });
+      if (seq !== state.seq) return;
+      await loadNotebookIntoView(id, tab);
+      showToast("Sample notebook reset.");
+    } catch (error) {
+      if (seq !== state.seq) return;
+      resetButton(button, "Reset sample");
+      showNotebookError(error.message || "Could not reset the sample.");
+    }
+  });
+
+  appEl.querySelector("[data-action='delete-notebook']")?.addEventListener("click", async (event) => {
+    if (
+      !window.confirm(
+        "Delete this notebook and its extracted sources, exams and attempts from this device?"
+      )
+    )
+      return;
+    const button = event.currentTarget;
+    setButtonBusy(button, "Deleting…");
+    try {
+      await api(`/api/notebooks/${encodeURIComponent(id)}`, { method: "DELETE" });
+      if (seq !== state.seq) return;
+      navigate("/");
+    } catch (error) {
+      if (seq !== state.seq) return;
+      resetButton(button, "Delete notebook");
+      showNotebookError(error.message || "Could not delete this notebook.");
+    }
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Exam player                                                         */
+/* ------------------------------------------------------------------ */
+
+function examDraftKey(examId) {
+  return `marked.draft.${examId}`;
+}
+
+function newExamDraft(exam) {
+  const now = Date.now();
+  return {
+    answers: {},
+    flagged: [],
+    current: 0,
+    startedAt: now,
+    endsAt: now + exam.durationMinutes * 60 * 1000
+  };
+}
+
+function loadExamDraft(exam) {
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(examDraftKey(exam.id)) || "null");
+    if (!raw || typeof raw !== "object") return newExamDraft(exam);
+    const answers = raw.answers && typeof raw.answers === "object" && !Array.isArray(raw.answers) ? raw.answers : {};
+    const flagged = Array.isArray(raw.flagged) ? raw.flagged.filter((id) => typeof id === "string") : [];
+    const current = Number.isInteger(raw.current)
+      ? Math.max(0, Math.min(exam.questions.length - 1, raw.current))
+      : 0;
+    const startedAt = Number.isFinite(raw.startedAt) ? raw.startedAt : Date.now();
+    const endsAt = Number.isFinite(raw.endsAt)
+      ? raw.endsAt
+      : startedAt + exam.durationMinutes * 60 * 1000;
+    return { answers, flagged, current, startedAt, endsAt };
+  } catch {
+    return newExamDraft(exam);
+  }
+}
+
+function saveExamDraft(ctx) {
+  try {
+    window.localStorage.setItem(
+      examDraftKey(ctx.exam.id),
+      JSON.stringify({
+        answers: ctx.answers,
+        flagged: [...ctx.flagged],
+        current: ctx.current,
+        startedAt: ctx.startedAt,
+        endsAt: ctx.endsAt
+      })
+    );
+  } catch {
+    /* Private browsing should not stop an exam. */
+  }
+}
+
+function hasAnswer(value) {
+  return value !== undefined && value !== null && String(value).trim() !== "";
+}
+
+function currentExamQuestion(ctx) {
+  return ctx.exam.questions[ctx.current];
+}
+
+function examQuestionTemplate(ctx) {
+  const q = currentExamQuestion(ctx);
+  const saved = ctx.answers[q.id];
+  const blocked = ctx.submitting ? "disabled" : "";
+  let answerBlock = "";
+  if (q.type === "mcq") {
+    answerBlock = `
+      <div class="mcq-list" role="radiogroup" aria-label="Answer choices">
+        ${q.options
+          .map(
+            (option, index) => `
+              <label class="mcq-option">
+                <input type="radio" name="examAnswer" value="${index}" ${Number(saved) === index ? "checked" : ""} ${blocked} />
+                <span class="mcq-letter" aria-hidden="true">${String.fromCharCode(65 + index)}</span>
+                <span class="mcq-text">${esc(option)}</span>
+                <span class="mcq-mark" aria-hidden="true"></span>
+              </label>
+            `
+          )
+          .join("")}
+      </div>
+    `;
+  } else if (q.type === "numeric") {
+    answerBlock = `
+      <div class="numeric-field">
+        <label class="sr-only" for="examNumeric">Your answer</label>
+        <input id="examNumeric" type="text" inputmode="decimal" autocomplete="off" placeholder="Type a number" value="${esc(saved ?? "")}" ${blocked} />
+        ${q.unit ? `<span class="numeric-unit">${esc(q.unit)}</span>` : ""}
+      </div>
+      <p class="field-hint">Numbers only. A small rounding tolerance is accepted where the question asks for a rounded value.</p>
+    `;
+  } else {
+    answerBlock = `
+      <label class="sr-only" for="examShort">Your written answer</label>
+      <textarea id="examShort" class="written-answer" rows="6" maxlength="1200" placeholder="Answer in two or three sentences…" ${blocked}>${esc(saved ?? "")}</textarea>
+      <p class="field-hint">Write the reasoning in your own words. The marker will use the rubric and the source.</p>
+    `;
+  }
+
+  return `
+    <div class="question-top">
+      <div class="question-tags">
+        <span class="question-number">Question ${ctx.current + 1} of ${ctx.exam.questions.length}</span>
+        <span class="tag">${esc(TYPE_LABEL[q.type] || q.type)}</span>
+        <span class="tag">${esc(q.topic)}</span>
+      </div>
+      <span class="question-worth">${q.marks} ${plural(q.marks, "mark")}</span>
+    </div>
+    <h1 class="exam-question-prompt" id="examQuestionHeading" tabindex="-1">${esc(q.prompt)}</h1>
+    ${answerBlock}
+    <div class="exam-question-foot">
+      <button class="flag-btn ${ctx.flagged.has(q.id) ? "is-flagged" : ""}" id="examFlagBtn" type="button" aria-pressed="${ctx.flagged.has(q.id)}" ${blocked}>
+        <span aria-hidden="true">⚑</span> ${ctx.flagged.has(q.id) ? "Flagged for review" : "Flag for review"}
+      </button>
+    </div>
+    <div class="exam-nav-row">
+      <button class="btn btn-outline" id="examPrev" type="button" ${ctx.current === 0 || ctx.submitting ? "disabled" : ""}><span aria-hidden="true">←</span> Previous</button>
+      <button class="btn btn-outline" id="examNext" type="button" ${ctx.current === ctx.exam.questions.length - 1 || ctx.submitting ? "disabled" : ""}>Next <span aria-hidden="true">→</span></button>
+      <span class="nav-spacer"></span>
+      <button class="btn btn-primary" id="examSubmit" type="button" ${ctx.submitting ? "disabled" : ""}>${ctx.submitting ? `<span class="btn-spinner" aria-hidden="true"></span>Marking…` : "Submit exam"}</button>
+    </div>
+  `;
+}
+
+function examSidebarTemplate(ctx) {
+  const questions = ctx.exam.questions;
+  const flagged = ctx.flagged;
+  return questions
+    .map((q, index) => {
+      const answered = hasAnswer(ctx.answers[q.id]);
+      const classes = [
+        "exam-map-btn",
+        index === ctx.current ? "is-current" : "",
+        answered ? "is-answered" : "",
+        flagged.has(q.id) ? "is-flagged" : ""
+      ]
+        .filter(Boolean)
+        .join(" ");
+      const stateText = `${answered ? "answered" : "not answered"}${flagged.has(q.id) ? ", flagged" : ""}`;
+      return `<button type="button" class="${classes}" data-exam-index="${index}" aria-label="Question ${index + 1}, ${stateText}" ${index === ctx.current ? 'aria-current="true"' : ""}>${index + 1}</button>`;
+    })
+    .join("");
+}
+
+function updateExamChrome(ctx) {
+  const answered = ctx.exam.questions.filter((question) => hasAnswer(ctx.answers[question.id])).length;
+  const total = ctx.exam.questions.length;
+  const map = appEl.querySelector(".exam-map");
+  if (map) map.innerHTML = examSidebarTemplate(ctx);
+  const label = appEl.querySelector("#examAnsweredLabel");
+  if (label) label.textContent = `${answered} of ${total} answered`;
+  const progressLabel = appEl.querySelector("#examProgressLabel");
+  if (progressLabel) progressLabel.textContent = `${answered} of ${total} answered`;
+  const bar = appEl.querySelector("#examProgressBar");
+  if (bar) bar.style.width = `${Math.round((answered / total) * 100)}%`;
+}
+
+function paintExamQuestion({ focus = false } = {}) {
+  if (!examCtx) return;
+  const panel = appEl.querySelector("#examQuestionPanel");
+  if (!panel) return;
+  panel.innerHTML = examQuestionTemplate(examCtx);
+  updateExamChrome(examCtx);
+  if (focus) {
+    appEl.querySelector("#examQuestionHeading")?.focus({ preventScroll: true });
+  }
+}
+
+function openExamScreen(notebook, exam) {
+  const draft = loadExamDraft(exam);
+  examCtx = {
+    notebook,
+    exam,
+    answers: draft.answers,
+    flagged: new Set(draft.flagged),
+    current: draft.current,
+    startedAt: draft.startedAt,
+    endsAt: draft.endsAt,
+    submitting: false,
+    expired: false,
+    error: null
+  };
+  saveExamDraft(examCtx);
+  renderExamPage();
+  startExamClock();
+}
+
+function renderExamPage() {
+  const ctx = examCtx;
+  document.title = `${ctx.exam.title} — Marked`;
+  appEl.innerHTML = `
+    <section class="exam-view shell">
+      <div class="page-top">
+        <a class="back-link" href="#/notebook/${encodeURIComponent(ctx.notebook.id)}/exams"><span aria-hidden="true">←</span> ${esc(ctx.notebook.title)}</a>
+        <span class="page-top-meta">${esc(ctx.exam.title)} · ${ctx.exam.totalMarks} marks</span>
+      </div>
+      <header class="exam-head">
+        <div>
+          <p class="kicker">Mock exam</p>
+          <h1>${esc(ctx.notebook.title)}</h1>
+          <p class="exam-meta">${ctx.exam.questions.length} questions · ${ctx.exam.durationMinutes} minutes${ctx.exam.coverage?.truncated ? " · built from a partial source selection" : ""}</p>
+        </div>
+        <div class="exam-clock" id="examClock">
+          <span class="kicker">Time remaining</span>
+          <strong id="examTimer">${formatClock(Math.max(0, Math.ceil((ctx.endsAt - Date.now()) / 1000)))}</strong>
+        </div>
+      </header>
+      <div class="exam-progress-row">
+        <div class="exam-progress-track"><i id="examProgressBar" style="width:0%"></i></div>
+        <span id="examProgressLabel">0 of ${ctx.exam.questions.length} answered</span>
+      </div>
+      <div class="notice notice-error" id="examError" role="alert" ${ctx.error ? "" : "hidden"}>${esc(ctx.error || "")}</div>
+      <div class="exam-layout">
+        <article class="exam-question-panel" id="examQuestionPanel" aria-live="polite"></article>
+        <aside class="exam-sidebar" aria-label="Question map">
+          <div class="exam-sidebar-head">
+            <span class="kicker">Questions</span>
+            <span id="examAnsweredLabel">0 of ${ctx.exam.questions.length} answered</span>
+          </div>
+          <div class="exam-map"></div>
+          <div class="exam-legend"><span><i class="legend-dot is-answered"></i>Answered</span><span><i class="legend-dot is-flagged"></i>Flagged</span></div>
+          <p class="exam-side-note">Answers save as you go. Leaving this page keeps your draft and the timer keeps running.</p>
+        </aside>
+      </div>
+    </section>
+  `;
+  paintExamQuestion();
+  updateExamTimerDisplay();
+}
+
+function updateExamTimerDisplay() {
+  if (!examCtx) return;
+  const remaining = Math.max(0, Math.ceil((examCtx.endsAt - Date.now()) / 1000));
+  const timer = appEl.querySelector("#examTimer");
+  const clock = appEl.querySelector("#examClock");
+  if (timer) timer.textContent = formatClock(remaining);
+  if (clock) clock.classList.toggle("is-low", remaining <= 300);
+}
+
+function tickExamClock() {
+  if (!examCtx) return;
+  updateExamTimerDisplay();
+  if (Date.now() >= examCtx.endsAt && !examCtx.submitting && !examCtx.expired) {
+    examCtx.expired = true;
+    submitExam(true);
+  }
+}
+
+function startExamClock() {
+  clearExamClock();
+  tickExamClock();
+  examTimer = window.setInterval(tickExamClock, 250);
+}
+
+function goToExamQuestion(index, focus = true) {
+  if (!examCtx) return;
+  examCtx.current = Math.max(0, Math.min(examCtx.exam.questions.length - 1, index));
+  saveExamDraft(examCtx);
+  paintExamQuestion({ focus });
+  window.scrollTo({ top: 0, behavior: "instant" });
+}
+
+function handleExamClick(event) {
+  if (!examCtx) return;
+  const mapButton = event.target.closest("[data-exam-index]");
+  if (mapButton) {
+    goToExamQuestion(Number(mapButton.dataset.examIndex));
+    return;
+  }
+  const button = event.target.closest("button");
+  if (!button) return;
+  if (button.id === "examPrev") goToExamQuestion(examCtx.current - 1);
+  else if (button.id === "examNext") goToExamQuestion(examCtx.current + 1);
+  else if (button.id === "examFlagBtn") {
+    const q = currentExamQuestion(examCtx);
+    if (examCtx.flagged.has(q.id)) examCtx.flagged.delete(q.id);
+    else examCtx.flagged.add(q.id);
+    saveExamDraft(examCtx);
+    paintExamQuestion({ focus: false });
+  } else if (button.id === "examSubmit") {
+    submitExam(false);
+  }
+}
+
+function handleExamInput(event) {
+  if (!examCtx || examCtx.submitting) return;
+  const q = currentExamQuestion(examCtx);
+  if (event.target.id === "examNumeric" || event.target.id === "examShort") {
+    if (event.target.value.trim()) examCtx.answers[q.id] = event.target.value;
+    else delete examCtx.answers[q.id];
+    saveExamDraft(examCtx);
+    updateExamChrome(examCtx);
+  }
+}
+
+function handleExamChange(event) {
+  if (!examCtx || examCtx.submitting) return;
+  const q = currentExamQuestion(examCtx);
+  if (event.target.name === "examAnswer") {
+    examCtx.answers[q.id] = Number(event.target.value);
+    saveExamDraft(examCtx);
+    updateExamChrome(examCtx);
+  }
+}
+
+async function submitExam(auto = false) {
+  if (!examCtx || examCtx.submitting) return;
+  const ctx = examCtx;
+  const seq = state.seq;
+  const unanswered = ctx.exam.questions.filter((question) => !hasAnswer(ctx.answers[question.id])).length;
+  if (!auto && unanswered > 0) {
+    const proceed = window.confirm(
+      `You still have ${unanswered} unanswered ${plural(unanswered, "question")}. Submit the exam anyway?`
+    );
+    if (!proceed) return;
+  }
+  ctx.submitting = true;
+  ctx.error = null;
+  paintExamQuestion();
+  updateExamTimerDisplay();
+
+  const elapsed = Math.min(
+    ctx.exam.durationMinutes * 60,
+    Math.max(0, Math.round((Date.now() - ctx.startedAt) / 1000))
+  );
+  try {
+    const response = await fetch(
+      `/api/notebooks/${encodeURIComponent(ctx.notebook.id)}/exams/${encodeURIComponent(ctx.exam.id)}/grade`,
+      {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ answers: ctx.answers, timeUsedSeconds: elapsed })
+      }
+    );
+    const data = await response.json().catch(() => null);
+    if (response.status === 409 && data?.attemptId) {
+      window.localStorage.removeItem(examDraftKey(ctx.exam.id));
+      if (seq === state.seq) {
+        clearExamClock();
+        navigate(`notebook/${encodeURIComponent(ctx.notebook.id)}/result/${encodeURIComponent(ctx.exam.id)}/${encodeURIComponent(data.attemptId)}`, { replace: true });
+      }
+      return;
+    }
+    if (!response.ok) throw new Error(data?.error || "The exam could not be marked.");
+    window.localStorage.removeItem(examDraftKey(ctx.exam.id));
+    if (seq !== state.seq) return;
+    clearExamClock();
+    navigate(`notebook/${encodeURIComponent(ctx.notebook.id)}/result/${encodeURIComponent(ctx.exam.id)}/${encodeURIComponent(data.attemptId)}`, { replace: true });
+  } catch (error) {
+    if (seq !== state.seq) return;
+    ctx.submitting = false;
+    ctx.error = `${ctx.expired ? "Time is up, but the exam could not be submitted. Your answers are saved. Press Submit exam to try again. " : ""}${error.message || "The exam could not be marked. Try again."}`;
+    const box = appEl.querySelector("#examError");
+    if (box) {
+      box.textContent = ctx.error;
+      box.hidden = false;
+      box.scrollIntoView({ block: "nearest" });
+    }
+    paintExamQuestion();
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Result                                                              */
+/* ------------------------------------------------------------------ */
+
+function answerDisplay(q, raw) {
+  if (!hasAnswer(raw)) return "No answer";
+  if (q.type === "mcq") {
+    const index = Number(raw);
+    return Number.isInteger(index) && q.options?.[index] !== undefined
+      ? `${String.fromCharCode(65 + index)}. ${q.options[index]}`
+      : `Choice ${esc(raw)}`;
+  }
+  if (q.type === "numeric") {
+    return `${String(raw)}${q.unit ? ` ${q.unit}` : ""}`;
+  }
+  return String(raw);
+}
+
+function expectedDisplay(q) {
+  if (q.type === "mcq") {
+    return `${String.fromCharCode(65 + q.answerIndex)}. ${q.options[q.answerIndex]}`;
+  }
+  if (q.type === "numeric") {
+    return `${q.answer}${q.unit ? ` ${q.unit}` : ""}`;
+  }
+  return q.modelAnswer || "";
+}
+
+function resultBandClass(percentage) {
+  if (percentage >= 70) return "is-good";
+  if (percentage >= 50) return "is-mid";
+  return "is-low";
+}
+
+function resultQuestionTemplate(q, index) {
+  const full = q.marksAwarded === q.maxMarks;
+  const partial = q.marksAwarded > 0 && !full;
+  const status = full ? "Full marks" : partial ? "Partly correct" : "No marks";
+  const statusClass = full ? "is-good" : partial ? "is-mid" : "is-low";
+  const sourceRefs = (q.sourceIds || [])
+    .map((id) => state.sourceLookup[id])
+    .filter(Boolean)
+    .map(
+      (source) => `
+        <button class="source-ref" type="button" data-cite="${esc(source.id)}" aria-label="Open source: ${esc(source.fileName || "source")}, ${esc(source.locator)}">
+          <span class="source-ref-kind">${esc(source.kind === "pdf" ? "PDF" : (source.kind || "file").toUpperCase())}</span>
+          <span class="source-ref-text"><strong>${esc(source.fileName || "Source")}</strong><small>${esc(source.locator)}</small></span>
+          <span class="source-ref-action">${source.pageImageAvailable ? "View page" : "View passage"} <span aria-hidden="true">↗</span></span>
+        </button>
+      `
+    )
+    .join("");
+  const correctAnswer = q.type === "short" ? q.modelAnswer : expectedDisplay(q);
+  return `
+    <details class="result-question ${statusClass}" ${full ? "" : "open"}>
+      <summary>
+        <span class="result-q-number">${String(index + 1).padStart(2, "0")}</span>
+        <span class="result-q-main">
+          <span class="result-q-topic">${esc(q.topic)} · ${esc(TYPE_LABEL[q.type] || q.type)}</span>
+          <span class="result-q-title">${esc(clip(q.prompt, 118))}</span>
+        </span>
+        <span class="result-q-mark ${statusClass}"><b>${q.marksAwarded}/${q.maxMarks}</b><small>${status}</small></span>
+        <span class="result-q-chevron" aria-hidden="true">⌄</span>
+      </summary>
+      <div class="result-q-body">
+        <p class="result-prompt">${esc(q.prompt)}</p>
+        <div class="answer-pair">
+          <div><span>Your answer</span><p>${esc(answerDisplay(q, q.response))}</p></div>
+          <div><span>${q.type === "short" ? "Model answer" : "Correct answer"}</span><p>${esc(correctAnswer)}</p></div>
+        </div>
+        <div class="marker-note"><span>Marker feedback</span><p>${esc(q.feedback || (full ? "Full marks." : "Review the explanation and source below."))}</p></div>
+        <div class="result-explanation"><span class="kicker">In short</span><p>${esc(q.explanation)}</p></div>
+        ${sourceRefs ? `<div class="result-sources"><span class="kicker">Where this came from</span><div class="source-ref-list">${sourceRefs}</div></div>` : ""}
+      </div>
+    </details>
+  `;
+}
+
+function renderResult(data) {
+  document.title = `${data.exam.title} result — Marked`;
+  const attempt = data.attempt;
+  const percentages = Number(attempt.percentage) || 0;
+  const topics = new Map();
+  for (const q of data.questions) {
+    if (!topics.has(q.topic)) topics.set(q.topic, { marksAwarded: 0, maxMarks: 0, count: 0 });
+    const row = topics.get(q.topic);
+    row.marksAwarded += q.marksAwarded;
+    row.maxMarks += q.maxMarks;
+    row.count += 1;
+  }
+  const topicRows = [...topics.entries()].sort((a, b) => {
+    const pA = a[1].maxMarks ? a[1].marksAwarded / a[1].maxMarks : 1;
+    const pB = b[1].maxMarks ? b[1].marksAwarded / b[1].maxMarks : 1;
+    return pA - pB;
+  });
+  const fullyCorrect = data.questions.filter((q) => q.marksAwarded === q.maxMarks).length;
+  const bandClass = resultBandClass(percentages);
+  const retake = aiEnabled()
+    ? `<button class="btn btn-primary" id="retakeBtn" type="button">Retake with fresh questions <span aria-hidden="true">→</span></button>`
+    : `<span class="inline-note">Fresh retakes need AI. You can reopen the sample from the library.</span>`;
+
+  appEl.innerHTML = `
+    <section class="result-view shell">
+      <div class="page-top">
+        <a class="back-link" href="#/notebook/${encodeURIComponent(data.notebook.id)}/exams"><span aria-hidden="true">←</span> All exams</a>
+        <span class="page-top-meta">${esc(data.notebook.title)} · ${esc(data.exam.title)}</span>
+      </div>
+      <header class="result-hero ${bandClass}">
+        <div class="result-hero-copy">
+          <p class="kicker">Marked mock exam · ${esc(formatDateTime(attempt.submittedAt))}</p>
+          <h1><span>${attempt.marksEarned}</span><small>/ ${attempt.totalMarks}</small> <em>marks</em></h1>
+          <p class="result-sub"><strong>${percentText(attempt.percentage)}</strong> · ${fullyCorrect} of ${data.questions.length} ${plural(data.questions.length, "question")} fully correct · ${esc(markBand(percentages))}</p>
+        </div>
+        <div class="result-seal" aria-hidden="true"><strong>${percentText(attempt.percentage)}</strong><span>marked</span></div>
+      </header>
+      <div class="result-facts">
+        <div><span>Marks lost</span><strong>${attempt.totalMarks - attempt.marksEarned}</strong></div>
+        <div><span>Time used</span><strong>${formatTimeUsed(attempt.timeUsedSeconds)}</strong></div>
+        <div><span>Question types</span><strong>${new Set(data.questions.map((q) => TYPE_LABEL[q.type] || q.type)).size}</strong></div>
+        <div><span>Questions</span><strong>${data.questions.length}</strong></div>
+      </div>
+      <section class="result-topics" aria-labelledby="topicsHeading">
+        <div class="subhead-row"><h2 id="topicsHeading">Where the marks went</h2><span>weakest topics first</span></div>
+        <div class="topic-grid">
+          ${topicRows
+            .map(([name, row]) => {
+              const pct = row.maxMarks ? Math.round((row.marksAwarded / row.maxMarks) * 100) : 0;
+              return `<div class="topic-row"><div class="topic-label"><span>${esc(name)}</span><b>${row.marksAwarded}/${row.maxMarks}</b></div><div class="topic-track"><i style="width:${pct}%"></i></div></div>`;
+            })
+            .join("")}
+        </div>
+      </section>
+      <section class="result-questions" aria-labelledby="reviewHeading">
+        <div class="subhead-row"><div><p class="kicker">Your answers</p><h2 id="reviewHeading">Every question, marked.</h2></div><span>Open a question for the explanation and source.</span></div>
+        <div class="result-question-list">${data.questions.map(resultQuestionTemplate).join("")}</div>
+      </section>
+      <footer class="result-actions">
+        <div>${retake}</div>
+        <a class="btn btn-outline" href="#/notebook/${encodeURIComponent(data.notebook.id)}/exams">Back to notebook</a>
+      </footer>
+      <p class="result-footnote">Objective answers were scored automatically. Written answers were marked against the rubric${aiEnabled() ? ` with ${esc(aiModelLabel())}` : ""}. The source references are shown with each question so you can check the marking.${data.exam.coverage?.truncated ? " This exam was built from a partial selection of the notebook because the source was long." : ""}</p>
+    </section>
+  `;
+  bindResult(data);
+}
+
+function bindResult(data) {
+  const button = appEl.querySelector("#retakeBtn");
+  button?.addEventListener("click", async () => {
+    if (button.disabled) return;
+    const seq = state.seq;
+    setButtonBusy(button, "Writing a fresh exam…");
+    try {
+      const result = await api(`/api/notebooks/${encodeURIComponent(data.notebook.id)}/exams`, {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({
+          questionCount: data.questions.length,
+          durationMinutes: data.exam.durationMinutes
+        })
+      });
+      if (seq !== state.seq) return;
+      navigate(`notebook/${encodeURIComponent(data.notebook.id)}/exam/${encodeURIComponent(result.examId)}`);
+    } catch (error) {
+      if (seq !== state.seq) return;
+      resetButton(button, "Retake with fresh questions →");
+      showToast(error.message || "The fresh exam could not be generated.");
+    }
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Global events and boot                                              */
+/* ------------------------------------------------------------------ */
+
+document.addEventListener("click", (event) => {
+  const startLink = event.target.closest("[data-start-notebook]");
+  if (startLink) {
+    event.preventDefault();
+    if (state.route.name === "home") {
+      const card = document.querySelector(".upload-card");
+      card?.scrollIntoView({ behavior: "smooth", block: "center" });
+    } else {
+      navigate("/");
+    }
+    return;
+  }
+  const cite = event.target.closest("[data-cite]");
+  if (cite) {
+    showSource(cite.dataset.cite);
+    return;
+  }
+  if (event.target.closest("[data-dialog-close]")) {
+    closeSourceDialog();
+    return;
+  }
+  if (event.target === sourceDialog) closeSourceDialog();
+});
+
+sourceDialog?.addEventListener("click", (event) => {
+  if (event.target === sourceDialog) closeSourceDialog();
+});
+
+appEl.addEventListener("click", handleExamClick);
+appEl.addEventListener("input", handleExamInput);
+appEl.addEventListener("change", handleExamChange);
+
+window.addEventListener("hashchange", () => {
+  handleRoute();
+});
+
+async function boot() {
+  await refreshHealth();
+  await handleRoute();
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", boot, { once: true });
+} else {
+  boot();
+}
