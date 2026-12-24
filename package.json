@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Marked — upload your notes, generate a cited brief, sit a marked mock exam.",
+  "description": "Marked \u2014 upload your notes, generate a cited brief, sit a marked mock exam.",
   "scripts": {
     "start": "node server.mjs",
     "dev": "node --watch server.mjs",
@@ -22,7 +22,6 @@
     "@langchain/langgraph-sdk": "^1.18.3",
     "@langchain/protocol": "^0.0.21",
     "@napi-rs/canvas": "^1.2.1",
-    "@napi-rs/canvas-win32-x64-msvc": "1.2.1",
     "@standard-schema/spec": "^1.1.0",
     "@xmldom/xmldom": "0.8.15",
     "argparse": "^3.0.5",
@@ -55,5 +54,8 @@
   },
   "devDependencies": {
     "playwright-core": "^1.66.1"
+  },
+  "optionalDependencies": {
+    "@napi-rs/canvas-win32-x64-msvc": "1.2.1"
   }
 }
