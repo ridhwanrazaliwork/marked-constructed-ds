@@ -17,6 +17,9 @@ let state = {
   health: null,
   route: { name: "home" },
   notebooks: [],
+  subjects: [],
+  pendingUploadSubject: null,
+  currentSubject: null,
   currentNotebook: null,
   sourceLookup: {},
   upload: emptyUpload()
@@ -168,11 +171,25 @@ function showToast(message) {
 function parseRoute() {
   const raw = window.location.hash.replace(/^#\/?/, "").split("?")[0];
   if (!raw) return { name: "home" };
+  if (raw === "library") return { name: "library" };
   let parts;
   try {
     parts = raw.split("/").filter(Boolean).map((part) => decodeURIComponent(part));
   } catch {
     return { name: "not-found" };
+  }
+  if (parts[0] === "subject" && parts[1]) {
+    const id = parts[1];
+    if (parts.length === 2) return { name: "subject", id, tab: "overview" };
+    if (parts.length === 3 && ["papers", "exams"].includes(parts[2])) {
+      return { name: "subject", id, tab: parts[2] };
+    }
+    if (parts.length === 4 && parts[2] === "exam") {
+      return { name: "subjectExam", id, examId: parts[3] };
+    }
+    if (parts.length === 5 && parts[2] === "result") {
+      return { name: "subjectResult", id, examId: parts[3], attemptId: parts[4] };
+    }
   }
   if (parts[0] !== "notebook" || !parts[1]) return { name: "not-found" };
   const id = parts[1];
@@ -190,6 +207,16 @@ function parseRoute() {
 
 function routePath(route) {
   if (route.name === "home") return "/";
+  if (route.name === "library") return "/library";
+  if (route.name === "subject") {
+    return `/subject/${encodeURIComponent(route.id)}${route.tab && route.tab !== "overview" ? `/${route.tab}` : ""}`;
+  }
+  if (route.name === "subjectExam") {
+    return `/subject/${encodeURIComponent(route.id)}/exam/${encodeURIComponent(route.examId)}`;
+  }
+  if (route.name === "subjectResult") {
+    return `/subject/${encodeURIComponent(route.id)}/result/${encodeURIComponent(route.examId)}/${encodeURIComponent(route.attemptId)}`;
+  }
   if (route.name === "notebook") {
     const tab = route.tab === "cards" ? "flashcards" : route.tab;
     return `/notebook/${encodeURIComponent(route.id)}${tab && tab !== "sources" ? `/${tab}` : ""}`;
@@ -238,7 +265,12 @@ async function handleRoute() {
   closeSourceDialog();
   window.scrollTo({ top: 0, behavior: "instant" });
 
-  if (route.name === "home" && !state.upload.uploading) state.upload = emptyUpload();
+  if (route.name === "home" && !state.upload.uploading) {
+    const pendingSubject = state.pendingUploadSubject;
+    state.upload = emptyUpload();
+    if (pendingSubject) state.upload.subject = pendingSubject;
+    state.pendingUploadSubject = null;
+  }
 
   if (route.name === "home") {
     renderLoading("Opening your library");
@@ -247,6 +279,83 @@ async function handleRoute() {
       if (seq !== state.seq) return;
       state.notebooks = data.notebooks || [];
       renderHome();
+    } catch (error) {
+      if (seq !== state.seq) return;
+      renderError(error);
+    }
+    return;
+  }
+
+  if (route.name === "library") {
+    renderLoading("Opening the library");
+    try {
+      const data = await api("/api/library");
+      if (seq !== state.seq) return;
+      state.subjects = data.subjects || [];
+      renderLibrary();
+    } catch (error) {
+      if (seq !== state.seq) return;
+      renderError(error);
+    }
+    return;
+  }
+
+  if (route.name === "subject") {
+    renderLoading("Opening subject");
+    try {
+      const data = await api(`/api/subjects/${encodeURIComponent(route.id)}`);
+      if (seq !== state.seq) return;
+      state.currentSubject = data;
+      state.sourceLookup = Object.fromEntries(
+        (data.pastPaperSources || []).map((source) => [source.id, source])
+      );
+      renderSubject(data, route.tab || "overview");
+    } catch (error) {
+      if (seq !== state.seq) return;
+      renderError(error);
+    }
+    return;
+  }
+
+  if (route.name === "subjectExam") {
+    renderLoading("Preparing your subject exam");
+    try {
+      const data = await api(
+        `/api/subjects/${encodeURIComponent(route.id)}/exams/${encodeURIComponent(route.examId)}`
+      );
+      if (seq !== state.seq) return;
+      if (data.exam.status === "completed" && data.exam.latestAttemptId) {
+        replaceRoute({
+          name: "subjectResult",
+          id: route.id,
+          examId: route.examId,
+          attemptId: data.exam.latestAttemptId
+        });
+        return;
+      }
+      openExamScreen(data.subject, data.exam, { kind: "subject" });
+    } catch (error) {
+      if (seq !== state.seq) return;
+      renderError(error);
+    }
+    return;
+  }
+
+  if (route.name === "subjectResult") {
+    renderLoading("Opening your marked subject exam");
+    try {
+      const data = await api(
+        `/api/subjects/${encodeURIComponent(route.id)}/exams/${encodeURIComponent(route.examId)}/attempts/${encodeURIComponent(route.attemptId)}`
+      );
+      if (seq !== state.seq) return;
+      state.sourceLookup = Object.fromEntries((data.sources || []).map((source) => [source.id, source]));
+      state.currentNotebook = {
+        id: data.notebook.id,
+        title: data.notebook.title,
+        subject: data.notebook.subject,
+        sources: data.sources || []
+      };
+      renderResult(data);
     } catch (error) {
       if (seq !== state.seq) return;
       renderError(error);
@@ -393,9 +502,11 @@ function closeSourceDialog() {
 function showSource(id) {
   const source = state.sourceLookup[id];
   if (!source) return;
-  const canShowPage = Boolean(source.pageImageAvailable && state.route?.id);
+  const originNotebookId = source.originNotebookId || state.route?.id;
+  const originSourceId = source.originSourceId || id;
+  const canShowPage = Boolean(source.pageImageAvailable && originNotebookId);
   const pageImageUrl = canShowPage
-    ? `/api/notebooks/${encodeURIComponent(state.route.id)}/sources/${encodeURIComponent(id)}/page-image`
+    ? `/api/notebooks/${encodeURIComponent(originNotebookId)}/sources/${encodeURIComponent(originSourceId)}/page-image`
     : "";
   const rawText = `<div class="source-raw-block"><p class="kicker">Extracted text</p><blockquote class="source-full">${esc(source.text)}</blockquote></div>`;
   sourceDialog.classList.toggle("is-page", canShowPage);
@@ -498,15 +609,6 @@ function notebookCardTemplate(notebook) {
 function renderHome() {
   document.title = "Marked — notes in, real exam out";
   const demoId = state.health?.demoNotebookId || "demo-bayes";
-  const library = state.notebooks?.length
-    ? `<div class="library-grid">${state.notebooks.map(notebookCardTemplate).join("")}</div>`
-    : `
-      <div class="library-empty">
-        <p class="kicker">Nothing here yet</p>
-        <h3>Your first notebook starts above.</h3>
-        <p>Already curious? <a href="#/notebook/${encodeURIComponent(demoId)}">Open the sample notebook</a> to see the whole flow without uploading anything.</p>
-      </div>
-    `;
   const fileList = state.upload.files.length
     ? `
       <ul class="selected-files" aria-label="Files to upload">
@@ -532,14 +634,15 @@ function renderHome() {
         <p class="kicker">A study system built from your own material</p>
         <h1>Notes in.<br><em>Marks out.</em></h1>
         <p class="hero-lead">
-          Upload notes, slides or past papers. Get a cited study brief, a visual
+          Upload topic notes or slides. Get a cited study brief, a visual
           explainer and flashcards, then sit a marked mock exam built only from your sources.
         </p>
         <ul class="hero-points">
-          <li><span>01</span>Upload your notes</li>
-          <li><span>02</span>Read a cited study brief</li>
-          <li><span>03</span>Sit a marked mock exam</li>
+          <li><span>01</span>Create or pick a subject</li>
+          <li><span>02</span>Add a topic & its notes</li>
+          <li><span>03</span>Brief → cards / exam</li>
         </ul>
+        <a class="quiet-link" href="#/library">Open the subject library <span aria-hidden="true">→</span></a><br />
         <a class="sample-link" href="#/notebook/${encodeURIComponent(demoId)}">
           Try the sample notebook without uploading
           <span aria-hidden="true">→</span>
@@ -548,8 +651,8 @@ function renderHome() {
 
       <div class="upload-card" aria-labelledby="uploadTitle">
         <div class="upload-card-head">
-          <p class="kicker">Start a notebook</p>
-          <h2 id="uploadTitle">Upload your notes.</h2>
+          <p class="kicker">Start a topic</p>
+          <h2 id="uploadTitle">Add topic notes.</h2>
         </div>
         <form id="uploadForm" novalidate>
           <label class="dropzone ${state.upload.uploading ? "is-disabled" : ""}" for="fileInput">
@@ -568,7 +671,7 @@ function renderHome() {
               <input id="uploadTitleInput" type="text" maxlength="100" placeholder="e.g. Cell respiration" value="${esc(state.upload.title)}" ${uploadDisabled} />
             </label>
             <label class="field">
-              <span>Subject <small>optional</small></span>
+              <span>Subject / group <small>existing or new</small></span>
               <input id="uploadSubjectInput" type="text" maxlength="80" placeholder="e.g. Biology" value="${esc(state.upload.subject)}" ${uploadDisabled} />
             </label>
           </div>
@@ -583,15 +686,28 @@ function renderHome() {
       </div>
     </section>
 
-    <section class="library-section shell" aria-labelledby="libraryHeading">
+    <section class="home-flow shell" aria-labelledby="homeFlowHeading">
       <div class="section-heading">
         <div>
-          <p class="kicker">Library</p>
-          <h2 id="libraryHeading">Your notebooks</h2>
+          <p class="kicker">Start here · the path is yours</p>
+          <h2 id="homeFlowHeading">Subject → topic → proof.</h2>
         </div>
-        ${state.notebooks.length ? `<a class="quiet-link" href="#/" data-scroll-top>New notebook <span aria-hidden="true">↑</span></a>` : ""}
+        <a class="quiet-link" href="#/library">Open library <span aria-hidden="true">→</span></a>
       </div>
-      ${library}
+      <div class="home-flow-grid">
+        <a class="home-flow-step" href="#/library">
+          <span>01</span><h3>Create a subject</h3>
+          <p>One subject holds its topics, past papers and mixed-topic mock exams.</p>
+        </a>
+        <article class="home-flow-step">
+          <span>02</span><h3>Add a topic & notes</h3>
+          <p>Use the form above, or open a subject and choose “Add a topic”. You can append more files later.</p>
+        </article>
+        <article class="home-flow-step">
+          <span>03</span><h3>Choose your next step</h3>
+          <p>Generate the cited brief, then branch into flashcards, study plan or a mock exam. Nothing is locked.</p>
+        </article>
+      </div>
     </section>
 
     <section class="how-section shell" id="how-it-works" aria-labelledby="howHeading">
@@ -714,6 +830,565 @@ function bindHome() {
 }
 
 /* ------------------------------------------------------------------ */
+/* Library and subject containers                                      */
+/* ------------------------------------------------------------------ */
+
+function librarySubjectCardTemplate(subject) {
+  const topics = subject.topics || [];
+  const topicList = topics.length
+    ? `<ul class="subject-topic-list">${topics
+        .map(
+          (topic) => `
+            <li>
+              <a href="#/notebook/${encodeURIComponent(topic.id)}">${esc(topic.title)}</a>
+              <span>${topic.briefReady ? "Brief ready" : "Sources only"}${topic.flashcardCount ? ` · ${topic.flashcardCount} cards` : ""}${topic.examCount ? ` · ${topic.examCount} ${plural(topic.examCount, "exam")}` : ""}</span>
+            </li>
+          `
+        )
+        .join("")}</ul>`
+    : `<p class="subject-card-empty">No topics yet. Open the subject to add your first set of notes.</p>`;
+  return `
+    <article class="subject-card">
+      <div class="subject-card-head">
+        <div>
+          <p class="kicker">Subject / group</p>
+          <h2>${esc(subject.name)}</h2>
+        </div>
+        <a class="subject-open-arrow" href="#/subject/${encodeURIComponent(subject.id)}" aria-label="Open ${esc(subject.name)}">↗</a>
+      </div>
+      <p class="subject-card-meta">${subject.topicCount} ${plural(subject.topicCount, "topic")} · ${subject.pastPaperCount} ${plural(subject.pastPaperCount, "past paper")} · ${subject.examCount} ${plural(subject.examCount, "subject exam")}</p>
+      ${topicList}
+      <a class="btn btn-outline btn-small" href="#/subject/${encodeURIComponent(subject.id)}">Open subject <span aria-hidden="true">→</span></a>
+    </article>
+  `;
+}
+
+function renderLibrary() {
+  document.title = "Library — Marked";
+  const subjects = state.subjects || [];
+  appEl.innerHTML = `
+    <section class="library-view shell">
+      <div class="page-top">
+        <a class="back-link" href="#/"><span aria-hidden="true">←</span> Home</a>
+        <span class="page-top-meta">${subjects.length} ${plural(subjects.length, "subject")}</span>
+      </div>
+      <header class="library-head">
+        <p class="kicker">Library · subjects & topics</p>
+        <h1>Everything you’re studying.</h1>
+        <p class="lede">One subject contains its topics, past papers and subject-level mock exams. Open a topic for its brief, flashcards and study plan.</p>
+      </header>
+      <div class="library-guide">
+        <span><b>01</b> Create a subject</span>
+        <span><b>02</b> Add topics & upload notes</span>
+        <span><b>03</b> Brief → cards → exam</span>
+      </div>
+      <form id="libraryCreateForm" class="subject-create">
+        <label class="field">
+          <span>New subject / group</span>
+          <input id="librarySubjectName" type="text" maxlength="80" placeholder="e.g. Machine Learning" required />
+        </label>
+        <button class="btn btn-primary" type="submit">Create subject <span aria-hidden="true">→</span></button>
+      </form>
+      <div class="notice notice-error" id="libraryError" role="alert" hidden></div>
+      ${
+        subjects.length
+          ? `<div class="subject-grid">${subjects.map(librarySubjectCardTemplate).join("")}</div>`
+          : `<div class="library-empty"><p class="kicker">Nothing here yet</p><h3>Create your first subject.</h3><p>A subject holds all the topics you are studying for it.</p></div>`
+      }
+    </section>
+  `;
+  const form = appEl.querySelector("#libraryCreateForm");
+  form?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const errorBox = appEl.querySelector("#libraryError");
+    errorBox.hidden = true;
+    const input = appEl.querySelector("#librarySubjectName");
+    const name = input?.value.trim() || "";
+    if (!name) {
+      errorBox.textContent = "Name the subject first.";
+      errorBox.hidden = false;
+      input?.focus();
+      return;
+    }
+    const button = form.querySelector("button[type='submit']");
+    setButtonBusy(button, "Creating subject…");
+    const seq = state.seq;
+    try {
+      const data = await api("/api/subjects", {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ name })
+      });
+      if (seq !== state.seq) return;
+      navigate(`subject/${encodeURIComponent(data.subject.id)}`);
+    } catch (error) {
+      if (seq !== state.seq) return;
+      resetButton(button, "Create subject →");
+      errorBox.textContent = error.message || "The subject could not be created.";
+      errorBox.hidden = false;
+    }
+  });
+}
+
+function pastPaperStale(entry, subject) {
+  return Boolean(entry && (entry.paperRevision ?? 1) < (subject.paperRevision ?? 1));
+}
+
+function pastPaperAnalysisTemplate(entry, subject) {
+  if (!entry) return "";
+  const data = entry.data;
+  const stale = pastPaperStale(entry, subject);
+  return `
+    <section class="paper-report">
+      <div class="paper-report-head">
+        <div>
+          <p class="kicker">Pattern analysis${entry.model ? ` · ${esc(entry.model)}` : ""}</p>
+          <h3>What the papers reward.</h3>
+          <p>${esc(data.overview)}</p>
+        </div>
+        <span class="visual-count">${entry.coverage?.truncated ? "Partial source" : "All uploaded papers"}</span>
+      </div>
+      ${stale ? `<div class="notice notice-info">You uploaded more past papers after this report. Re-analyze to include them.</div>` : ""}
+      <div class="paper-focus-grid">
+        ${(data.focus || [])
+          .map(
+            (item) => `
+              <article class="paper-focus is-${esc(item.priority)}">
+                <span class="kicker">${esc(item.priority)} priority</span>
+                <h4>${esc(item.topic)}</h4>
+                <p>${esc(item.why)}</p>
+                <span class="citations">${citationChips(item.sourceIds)}</span>
+              </article>
+            `
+          )
+          .join("")}
+      </div>
+      <div class="paper-report-columns">
+        <section>
+          <p class="kicker">Question formats</p>
+          <ul>${(data.questionFormats || [])
+            .map(
+              (item) => `<li><strong>${esc(item.format)}</strong><p>${esc(item.detail)}</p><span class="citations">${citationChips(item.sourceIds)}</span></li>`
+            )
+            .join("")}</ul>
+        </section>
+        <section>
+          <p class="kicker">Recurring patterns</p>
+          <ul>${(data.recurringPatterns || [])
+            .map(
+              (item) => `<li><strong>${esc(item.pattern)}</strong><p>${esc(item.detail)}</p><span class="citations">${citationChips(item.sourceIds)}</span></li>`
+            )
+            .join("")}</ul>
+        </section>
+      </div>
+      <section class="paper-recommendations">
+        <p class="kicker">What to do next</p>
+        <ol>${(data.recommendations || []).map((item) => `<li>${esc(item)}</li>`).join("")}</ol>
+      </section>
+    </section>
+  `;
+}
+
+function pastPaperAnswersTemplate(entry, data) {
+  if (!entry) return "";
+  const paperName = new Map((data.pastPapers || []).map((paper) => [paper.id, paper.name]));
+  const stale = pastPaperStale(entry, data.subject);
+  return `
+    <section class="paper-report paper-answers-report">
+      <div class="paper-report-head">
+        <div>
+          <p class="kicker">Worked answers${entry.model ? ` · ${esc(entry.model)}` : ""}</p>
+          <h3>How the questions are answered.</h3>
+          <p>Restated questions, final answers and the working between them. Open an item to see the full solution and the passage behind it.</p>
+        </div>
+        <span class="visual-count">${entry.items?.length || 0} worked items</span>
+      </div>
+      ${stale ? `<div class="notice notice-info">New past papers were added after these answers. Generate them again to cover the new papers.</div>` : ""}
+      <ol class="paper-answer-list">
+        ${(entry.items || [])
+          .map(
+            (item, index) => `
+              <li>
+                <details class="paper-answer-item">
+                  <summary>
+                    <span class="paper-answer-no">${esc(item.number || String(index + 1).padStart(2, "0"))}</span>
+                    <span class="paper-answer-q"><strong>${esc(paperName.get(item.paperId) || "Past paper")}</strong>${esc(clip(item.question, 155))}</span>
+                  </summary>
+                  <div class="paper-answer-body">
+                    <p class="paper-answer-question">${esc(item.question)}</p>
+                    <div class="paper-answer-final"><span class="kicker">Answer</span><p>${esc(item.answer)}</p></div>
+                    ${item.steps?.length ? `<div class="paper-answer-steps"><span class="kicker">Working</span><ol>${item.steps.map((step) => `<li>${esc(step)}</li>`).join("")}</ol></div>` : ""}
+                    <span class="citations">${citationChips(item.sourceIds)}</span>
+                  </div>
+                </details>
+              </li>
+            `
+          )
+          .join("")}
+      </ol>
+    </section>
+  `;
+}
+
+function subjectPapersTemplate(data) {
+  const subject = data.subject;
+  const papers = data.pastPapers || [];
+  const offline = !aiEnabled();
+  return `
+    <div class="tab-head">
+      <div>
+        <p class="kicker">Past papers · exam pattern</p>
+        <h2>Read the examiner’s habits.</h2>
+        <p class="lede">Upload past-year papers. Marked extracts recurring topics, question formats and traps, writes worked answers, and can bias a fresh mock toward the same pattern.</p>
+      </div>
+    </div>
+
+    <form id="paperUploadForm" class="paper-upload">
+      <label class="field">
+        <span>Add past papers <small>multiple files OK</small></span>
+        <input id="paperUploadInput" type="file" multiple accept=".pdf,.pptx,.docx,.txt,.md,.markdown" />
+      </label>
+      <button class="btn btn-outline" type="submit">Upload past papers <span aria-hidden="true">→</span></button>
+    </form>
+    <p class="inline-note">Past papers are kept separate from topic notes. Duplicate files are skipped by content hash. Existing reports stay visible but are marked out of date if you add another paper.</p>
+
+    ${
+      papers.length
+        ? `<ul class="paper-file-list">
+            ${papers.map((paper) => `<li><span class="source-id">PP</span><strong>${esc(paper.name)}</strong><span>${paper.blockCount} excerpt${plural(paper.blockCount, "")} · ${esc(paper.kind.toUpperCase())}</span></li>`).join("")}
+          </ul>
+          <div class="paper-actions">
+            <button class="btn btn-primary" type="button" data-paper-action="analyze" ${offline ? "disabled" : ""}>${data.pastPaperAnalysis ? "Re-analyze pattern" : "Analyze pattern"} <span aria-hidden="true">→</span></button>
+            <button class="btn btn-outline" type="button" data-paper-action="answers" ${offline ? "disabled" : ""}>${data.pastPaperAnswers ? "Refresh worked answers" : "Write worked answers"} <span aria-hidden="true">→</span></button>
+          </div>
+          ${offline ? `<p class="inline-note">AI is offline. Uploaded papers stay available; reconnect AI to generate analysis and answers.</p>` : ""}
+          ${data.pastPaperAnalysis ? pastPaperAnalysisTemplate(data.pastPaperAnalysis, subject) : `<p class="inline-note">No pattern analysis yet. Press “Analyze pattern”.</p>`}
+          ${data.pastPaperAnswers ? pastPaperAnswersTemplate(data.pastPaperAnswers, data) : ""}
+          ${data.pastPaperAnalysis ? `<p class="paper-next-link"><a class="btn btn-outline" href="#/subject/${encodeURIComponent(subject.id)}/exams">Build an exam from this pattern <span aria-hidden="true">→</span></a></p>` : ""}
+        `
+        : `<div class="plan-empty"><p class="kicker">Past papers</p><h3>No past papers yet.</h3><p>Upload one or more papers above. The analysis will cite the exact page or slide it relies on.</p></div>`
+    }
+  `;
+}
+
+function subjectExamRowTemplate(subject, exam) {
+  const last = exam.attempts?.at(-1) || null;
+  const completed = exam.status === "completed" && last;
+  const base = encodeURIComponent(subject.id);
+  const action = completed
+    ? `<a class="btn btn-outline btn-small" href="#/subject/${base}/result/${encodeURIComponent(exam.id)}/${encodeURIComponent(last.id)}">View result</a>`
+    : `<a class="btn btn-primary btn-small" href="#/subject/${base}/exam/${encodeURIComponent(exam.id)}">Start exam <span aria-hidden="true">→</span></a>`;
+  return `
+    <article class="exam-row ${completed ? "is-completed" : ""}">
+      <div class="exam-row-main">
+        <div class="exam-row-title">
+          <span class="exam-number">${esc(exam.title)}</span>
+          ${completed ? `<span class="badge is-good">Marked</span>` : `<span class="badge is-neutral">Ready</span>`}
+          ${exam.usedPattern ? `<span class="badge is-neutral">Past-paper pattern</span>` : ""}
+        </div>
+        <p>${esc((exam.topicTitles || []).join(" · "))} · ${exam.questionCount} questions · ${exam.totalMarks} marks · ${exam.durationMinutes} min</p>
+      </div>
+      ${completed ? `<div class="exam-row-mark"><strong>${last.marksEarned}/${last.totalMarks}</strong><span>${percentText(last.percentage)}</span></div>` : ""}
+      <div class="exam-row-action">${action}</div>
+    </article>
+  `;
+}
+
+function subjectExamsTemplate(data) {
+  const subject = data.subject;
+  const topics = subject.topics || [];
+  const exams = [...(data.exams || [])].reverse();
+  const offline = !aiEnabled();
+  const hasPattern = Boolean(data.pastPaperAnalysis?.data);
+  if (!topics.length) {
+    return `<div class="plan-empty"><p class="kicker">Subject mock exams</p><h3>Add a topic first.</h3><p>A subject exam needs at least one topic with extracted notes. Go back to Overview to add one.</p></div>`;
+  }
+  return `
+    <div class="tab-head">
+      <div>
+        <p class="kicker">Subject mock exams · mixed topics</p>
+        <h2>Examine across the subject.</h2>
+        <p class="lede">Pick any topics in this subject. Marked combines their cited sources into one timed exam and marks it like a topic mock. Past-paper analysis can shape the new paper.</p>
+      </div>
+    </div>
+    <form id="subjectExamForm" class="exam-setup subject-exam-setup">
+      <fieldset class="subject-topic-picker">
+        <legend>Topics to include</legend>
+        ${topics
+          .map(
+            (topic) => `<label><input type="checkbox" name="subjectTopic" value="${esc(topic.id)}" checked /> <span>${esc(topic.title)}</span><small>${topic.sourceBlockCount} sources</small></label>`
+          )
+          .join("")}
+      </fieldset>
+      <div class="exam-setup-form">
+        <label class="field">
+          <span>Questions</span>
+          <select id="subjectQuestionCount">
+            <option value="5">5 questions</option>
+            <option value="10" selected>10 questions</option>
+            <option value="15">15 questions</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Time limit</span>
+          <select id="subjectDurationMinutes">
+            <option value="10">10 minutes</option>
+            <option value="20" selected>20 minutes</option>
+            <option value="30">30 minutes</option>
+            <option value="45">45 minutes</option>
+            <option value="60">60 minutes</option>
+          </select>
+        </label>
+        <label class="subject-pattern-toggle ${hasPattern ? "" : "is-disabled"}">
+          <input id="subjectUsePattern" type="checkbox" ${hasPattern ? "" : "disabled"} />
+          <span>Use past-paper pattern${hasPattern ? "" : " · analyze a paper first"}</span>
+        </label>
+        <button class="btn btn-primary" type="submit" ${offline ? "disabled" : ""}>Generate subject exam <span aria-hidden="true">→</span></button>
+      </div>
+      ${offline ? `<p class="inline-note">${esc(aiOffMessage())}</p>` : `<p class="inline-note">The question mix always contains multiple choice, calculation and written answers.</p>`}
+    </form>
+    <div class="exam-history">
+      <div class="subhead-row"><h3>${exams.length ? "Subject exam history" : "No subject exams yet"}</h3></div>
+      ${
+        exams.length
+          ? exams.map((exam) => subjectExamRowTemplate(subject, exam)).join("")
+          : `<p class="empty-inline">Generate an exam above to see how the topics hold together.</p>`
+      }
+    </div>
+  `;
+}
+
+function subjectOverviewTemplate(data) {
+  const subject = data.subject;
+  const topics = subject.topics || [];
+  let next;
+  if (!topics.length) {
+    next = {
+      title: "Start with one topic.",
+      copy: "Add the notes for a single topic. You can add more topics to this subject whenever you find new material.",
+      action: `<button class="btn btn-primary" type="button" data-add-topic>Add a topic <span aria-hidden="true">→</span></button>`
+    };
+  } else if (!subject.pastPaperAnalysisReady) {
+    next = {
+      title: "Your topics are in. Add the exam’s habits next.",
+      copy: "Upload a past paper for this subject to extract the pattern, or open a topic to generate its brief, flashcards and study plan.",
+      action: `<a class="btn btn-primary" href="#/subject/${encodeURIComponent(subject.id)}/papers">Add past papers <span aria-hidden="true">→</span></a><a class="btn btn-outline" href="#/notebook/${encodeURIComponent(topics[0].id)}/brief">Open a study brief</a>`
+    };
+  } else if (!subject.examCount) {
+    next = {
+      title: "The pattern is ready. Build the first subject exam.",
+      copy: "Pick one or more of these topics and optionally bias the mock toward the past-paper analysis.",
+      action: `<a class="btn btn-primary" href="#/subject/${encodeURIComponent(subject.id)}/exams">Build a subject exam <span aria-hidden="true">→</span></a><a class="btn btn-outline" href="#/subject/${encodeURIComponent(subject.id)}/papers">Review the pattern</a>`
+    };
+  } else {
+    next = {
+      title: "Keep the loop going.",
+      copy: "Open a topic to study its brief, review flashcards or update its plan. Add fresh notes whenever your material grows; nothing is overwritten.",
+      action: `<button class="btn btn-outline" type="button" data-add-topic>Add another topic</button><a class="btn btn-outline" href="#/subject/${encodeURIComponent(subject.id)}/exams">Subject exams <span aria-hidden="true">→</span></a>`
+    };
+  }
+  return `
+    <div class="subject-next">
+      <div>
+        <p class="kicker">Next step</p>
+        <h2>${esc(next.title)}</h2>
+        <p>${esc(next.copy)}</p>
+      </div>
+      <div class="subject-next-actions">${next.action}</div>
+    </div>
+    <div class="subject-flow" aria-label="Subject workflow">
+      <span class="${topics.length ? "is-done" : "is-current"}"><b>01</b> Topic notes</span>
+      <span class="${subject.pastPaperCount ? "is-done" : ""}"><b>02</b> Past papers</span>
+      <span class="${subject.examCount ? "is-done" : ""}"><b>03</b> Subject exam</span>
+    </div>
+    <div class="subhead-row subject-topics-heading">
+      <div><p class="kicker">Topics</p><h2>Study one topic at a time.</h2></div>
+      <button class="btn btn-outline btn-small" type="button" data-add-topic>Add a topic</button>
+    </div>
+    ${
+      topics.length
+        ? `<div class="library-grid subject-topic-grid">${topics.map(notebookCardTemplate).join("")}</div>`
+        : `<div class="plan-empty"><p class="kicker">No topics yet</p><h3>Add your first set of notes.</h3><p>Upload one or more files. You can append more notes to the same topic later.</p></div>`
+    }
+  `;
+}
+
+function renderSubject(data, tab = "overview") {
+  cleanupVisual3d();
+  const subject = data.subject;
+  document.title = `${subject.name} — Marked`;
+  const tabs = [
+    { key: "overview", label: "Overview", href: `#/subject/${encodeURIComponent(subject.id)}` },
+    { key: "papers", label: "Past papers", href: `#/subject/${encodeURIComponent(subject.id)}/papers` },
+    { key: "exams", label: "Subject mock exams", href: `#/subject/${encodeURIComponent(subject.id)}/exams` }
+  ];
+  const body =
+    tab === "papers"
+      ? subjectPapersTemplate(data)
+      : tab === "exams"
+        ? subjectExamsTemplate(data)
+        : subjectOverviewTemplate(data);
+  appEl.innerHTML = `
+    <section class="subject-view shell">
+      <div class="page-top">
+        <a class="back-link" href="#/library"><span aria-hidden="true">←</span> Library</a>
+        <span class="page-top-meta">Subject · ${subject.topicCount} ${plural(subject.topicCount, "topic")}</span>
+      </div>
+      <header class="subject-head">
+        <p class="kicker">Subject / group</p>
+        <h1>${esc(subject.name)}</h1>
+        <p class="notebook-meta">${subject.topicCount} ${plural(subject.topicCount, "topic")} · ${subject.pastPaperCount} ${plural(subject.pastPaperCount, "past paper")} · ${subject.examCount} ${plural(subject.examCount, "subject exam")}</p>
+      </header>
+      <nav class="notebook-tabs" aria-label="Subject sections">
+        ${tabs
+          .map(
+            (item) => `<a class="notebook-tab ${item.key === tab ? "is-active" : ""}" href="${item.href}" ${item.key === tab ? 'aria-current="page"' : ""}>${esc(item.label)}${item.key === "papers" && subject.pastPaperCount ? `<span class="tab-count">${subject.pastPaperCount}</span>` : ""}${item.key === "exams" && subject.examCount ? `<span class="tab-count">${subject.examCount}</span>` : ""}</a>`
+          )
+          .join("")}
+      </nav>
+      <div class="notice notice-error" id="subjectError" role="alert" hidden></div>
+      <div class="subject-body">${body}</div>
+    </section>
+  `;
+  bindSubject(data, tab);
+}
+
+async function loadSubjectIntoView(id, tab = "overview") {
+  const data = await api(`/api/subjects/${encodeURIComponent(id)}`);
+  state.currentSubject = data;
+  state.sourceLookup = Object.fromEntries(
+    (data.pastPaperSources || []).map((source) => [source.id, source])
+  );
+  renderSubject(data, tab);
+}
+
+function showSubjectError(message) {
+  const box = appEl.querySelector("#subjectError");
+  if (!box) return;
+  box.textContent = message;
+  box.hidden = false;
+  box.scrollIntoView({ block: "nearest" });
+}
+
+function hideSubjectError() {
+  const box = appEl.querySelector("#subjectError");
+  if (box) box.hidden = true;
+}
+
+function bindSubject(data, tab) {
+  const subject = data.subject;
+  const id = subject.id;
+  const seq = state.seq;
+  appEl.querySelectorAll("[data-add-topic]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.pendingUploadSubject = subject.name;
+      navigate("/");
+      window.setTimeout(() => {
+        appEl.querySelector(".upload-card")?.scrollIntoView({ behavior: "smooth", block: "center" });
+        appEl.querySelector("#uploadTitleInput")?.focus();
+      }, 150);
+    });
+  });
+
+  const paperUpload = appEl.querySelector("#paperUploadForm");
+  paperUpload?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (paperUpload.dataset.busy === "true") return;
+    const input = appEl.querySelector("#paperUploadInput");
+    const files = Array.from(input?.files || []);
+    if (!files.length) {
+      showSubjectError("Choose one or more past-paper files first.");
+      return;
+    }
+    hideSubjectError();
+    const button = paperUpload.querySelector("button[type='submit']");
+    const label = button.innerHTML;
+    paperUpload.dataset.busy = "true";
+    setButtonBusy(button, "Reading papers…");
+    try {
+      const body = new FormData();
+      for (const file of files) body.append("files", file, file.name);
+      const response = await fetch(`/api/subjects/${encodeURIComponent(id)}/papers`, { method: "POST", body });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(payload?.error || "The past papers could not be read.");
+      if (seq !== state.seq) return;
+      await loadSubjectIntoView(id, "papers");
+      const skipped = payload.skipped?.length
+        ? ` ${payload.skipped.length} duplicate${plural(payload.skipped.length, "")} skipped.`
+        : "";
+      showToast(`${payload.added?.length || 0} past paper${plural(payload.added?.length || 0, "")} added.${skipped}`);
+    } catch (error) {
+      if (seq !== state.seq) return;
+      paperUpload.dataset.busy = "false";
+      button.disabled = false;
+      button.classList.remove("is-busy");
+      button.innerHTML = label;
+      showSubjectError(error.message || "The past papers could not be uploaded.");
+    }
+  });
+
+  appEl.querySelectorAll("[data-paper-action]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      if (button.disabled) return;
+      hideSubjectError();
+      const action = button.dataset.paperAction;
+      const label = button.innerHTML;
+      setButtonBusy(button, action === "analyze" ? "Reading the pattern…" : "Writing worked answers…");
+      try {
+        await api(
+          `/api/subjects/${encodeURIComponent(id)}/papers/${action === "analyze" ? "analyze" : "answers"}`,
+          { method: "POST", headers: JSON_HEADERS, body: "{}" }
+        );
+        if (seq !== state.seq) return;
+        await loadSubjectIntoView(id, "papers");
+        showToast(action === "analyze" ? "Past-paper pattern ready." : "Worked answers ready.");
+      } catch (error) {
+        if (seq !== state.seq) return;
+        button.disabled = false;
+        button.classList.remove("is-busy");
+        button.innerHTML = label;
+        showSubjectError(error.message || "That paper report could not be generated.");
+      }
+    });
+  });
+
+  const examForm = appEl.querySelector("#subjectExamForm");
+  examForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!aiEnabled()) return;
+    hideSubjectError();
+    const topicIds = [...examForm.querySelectorAll("input[name='subjectTopic']:checked")].map(
+      (input) => input.value
+    );
+    if (!topicIds.length) {
+      showSubjectError("Choose at least one topic for the subject exam.");
+      return;
+    }
+    const button = examForm.querySelector("button[type='submit']");
+    const label = button.innerHTML;
+    const questionCount = Number(appEl.querySelector("#subjectQuestionCount")?.value || 10);
+    const durationMinutes = Number(appEl.querySelector("#subjectDurationMinutes")?.value || 20);
+    const usePattern = Boolean(appEl.querySelector("#subjectUsePattern")?.checked);
+    setButtonBusy(button, "Writing a subject exam…");
+    try {
+      const result = await api(`/api/subjects/${encodeURIComponent(id)}/exams`, {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ topicIds, questionCount, durationMinutes, usePattern })
+      });
+      if (seq !== state.seq) return;
+      navigate(`subject/${encodeURIComponent(id)}/exam/${encodeURIComponent(result.examId)}`);
+    } catch (error) {
+      if (seq !== state.seq) return;
+      button.disabled = false;
+      button.classList.remove("is-busy");
+      button.innerHTML = label;
+      showSubjectError(error.message || "The subject exam could not be generated.");
+    }
+  });
+}
+
+/* ------------------------------------------------------------------ */
 /* Notebook                                                            */
 /* ------------------------------------------------------------------ */
 
@@ -743,6 +1418,12 @@ function sourceListTemplate(sources) {
     .join("");
 }
 
+function sourceArtifactStale(notebook, artifact) {
+  return Boolean(
+    artifact && (artifact.sourceRevision ?? 1) < (notebook.sourceRevision ?? 1)
+  );
+}
+
 function sourcesTabTemplate(data) {
   const files = data.files || [];
   return `
@@ -755,6 +1436,14 @@ function sourcesTabTemplate(data) {
       <a class="btn btn-outline" href="#/notebook/${encodeURIComponent(data.notebook.id)}/brief">Study brief <span aria-hidden="true">→</span></a>
     </div>
     <div class="file-row">${files.map(fileSummaryTemplate).join("")}</div>
+    <form id="appendFilesForm" class="append-files">
+      <label class="field">
+        <span>Add more notes to this topic <small>PDF, PPTX, DOCX, TXT or Markdown · several files OK</small></span>
+        <input id="appendFilesInput" type="file" multiple accept=".pdf,.pptx,.docx,.txt,.md,.markdown" />
+      </label>
+      <button class="btn btn-outline" type="submit">Append files <span aria-hidden="true">→</span></button>
+    </form>
+    <p class="inline-note">Existing files and notes stay in place. A file with the same content hash is skipped. After an append, the old brief, flashcards and exams remain until you regenerate them and are marked as out of date.</p>
     <div class="source-list">${sourceListTemplate(data.sources)}</div>
     ${
       !data.brief
@@ -1891,6 +2580,14 @@ function briefDocumentTemplate(data) {
             </section>`
           : ""
       }
+      <div class="brief-branch">
+        <div><p class="kicker">You’ve read the brief — what next?</p><h3>Use it before you reread it.</h3></div>
+        <div class="brief-branch-actions">
+          <a class="btn btn-outline" href="#/notebook/${encodeURIComponent(data.notebook.id)}/flashcards">Review flashcards <span aria-hidden="true">→</span></a>
+          <a class="btn btn-outline" href="#/notebook/${encodeURIComponent(data.notebook.id)}/exams">Sit a mock exam <span aria-hidden="true">→</span></a>
+          <a class="btn btn-outline" href="#/notebook/${encodeURIComponent(data.notebook.id)}/plan">Study plan <span aria-hidden="true">→</span></a>
+        </div>
+      </div>
       <footer class="brief-footer">
         <span>Generated ${brief.model ? `with ${esc(brief.model)} · ` : ""}${formatDateTime(brief.generatedAt)}</span>
         <div class="brief-actions">
@@ -1907,7 +2604,10 @@ function aiOffMessage() {
 }
 
 function briefTabTemplate(data) {
-  if (data.brief) return briefDocumentTemplate(data);
+  if (data.brief) {
+    const stale = sourceArtifactStale(data.notebook, data.brief);
+    return `${stale ? `<div class="notice notice-info">New files were appended to this topic. This brief was built from the earlier sources. Regenerate it to include the new notes.</div>` : ""}${briefDocumentTemplate(data)}`;
+  }
   const offline = !aiEnabled();
   return `
     <div class="generate-panel">
@@ -1984,6 +2684,7 @@ function examRowTemplate(data, exam) {
 
 function examsTabTemplate(data) {
   const exams = [...(data.exams || [])].reverse();
+  const stale = (data.exams || []).some((exam) => sourceArtifactStale(data.notebook, exam));
   return `
     <div class="tab-head">
       <div>
@@ -1992,6 +2693,7 @@ function examsTabTemplate(data) {
         <p class="lede">Start with an empty answer sheet. The marking — and the explanations — come after you submit.</p>
       </div>
     </div>
+    ${stale ? `<div class="notice notice-info">New files were appended to this topic after these exams were generated. Regenerate a fresh exam to include them.</div>` : ""}
     ${examSetupTemplate(data)}
     <div class="exam-history">
       <div class="subhead-row"><h3>${exams.length ? "Exam history" : "No exams yet"}</h3>${data.notebook.isDemo ? `<span class="sample-note">Sample notebook · ready to try</span>` : ""}</div>
@@ -2262,6 +2964,7 @@ function flashcardsTabTemplate(data) {
   const deck = data.flashcards;
   const cards = Array.isArray(deck?.cards) ? deck.cards : [];
   const offline = !aiEnabled();
+  const stale = sourceArtifactStale(data.notebook, deck);
   const header = `
     <div class="tab-head">
       <div>
@@ -2270,6 +2973,7 @@ function flashcardsTabTemplate(data) {
         <p class="lede">Short, source-grounded cards. Each answer carries its citation and your review state stays in this notebook.</p>
       </div>
     </div>
+    ${stale ? `<div class="notice notice-info">New files were appended after these cards were generated. Regenerate the deck to include them.</div>` : ""}
   `;
   if (!cards.length) {
     return `${header}
@@ -2376,7 +3080,7 @@ function renderNotebook(data, tab) {
       <header class="notebook-head">
         <div>
           <div class="notebook-head-kicker">
-            <span class="subject-pill">${esc(nb.subject || "General")}</span>
+            ${nb.subjectId ? `<a class="subject-pill" href="#/subject/${encodeURIComponent(nb.subjectId)}">${esc(nb.subject || "General")}</a>` : `<span class="subject-pill">${esc(nb.subject || "General")}</span>`}
             ${nb.isDemo ? `<span class="sample-pill">Sample · works offline</span>` : ""}
           </div>
           <h1>${esc(nb.title)}</h1>
@@ -2625,6 +3329,51 @@ function bindNotebook(data, tab) {
     }
   });
 
+  const appendForm = appEl.querySelector("#appendFilesForm");
+  appendForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (appendForm.dataset.busy === "true") return;
+    hideNotebookError();
+    const input = appEl.querySelector("#appendFilesInput");
+    const files = Array.from(input?.files || []);
+    if (!files.length) {
+      showNotebookError("Choose one or more files to append.");
+      return;
+    }
+    const button = appendForm.querySelector("button[type='submit']");
+    const label = button.innerHTML;
+    appendForm.dataset.busy = "true";
+    setButtonBusy(button, "Reading new notes…");
+    try {
+      const body = new FormData();
+      for (const file of files) body.append("files", file, file.name);
+      const response = await fetch(`/api/notebooks/${encodeURIComponent(id)}/files`, {
+        method: "POST",
+        body
+      });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(payload?.error || "The new files could not be read.");
+      if (seq !== state.seq) return;
+      await loadNotebookIntoView(id, "sources");
+      const added = payload.added?.length || 0;
+      const skipped = payload.skipped?.length || 0;
+      showToast(
+        added
+          ? `${added} ${plural(added, "file")} appended. Old study material is now marked for refresh.${skipped ? ` ${skipped} duplicate${plural(skipped, "")} skipped.` : ""}`
+          : skipped
+            ? `${skipped} duplicate${plural(skipped, "")} skipped — nothing was added.`
+            : "Nothing new was added."
+      );
+    } catch (error) {
+      if (seq !== state.seq) return;
+      appendForm.dataset.busy = "false";
+      button.disabled = false;
+      button.classList.remove("is-busy");
+      button.innerHTML = label;
+      showNotebookError(error.message || "The new files could not be appended.");
+    }
+  });
+
   const examForm = appEl.querySelector("#createExamForm");
   examForm?.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -2862,9 +3611,10 @@ function paintExamQuestion({ focus = false } = {}) {
   }
 }
 
-function openExamScreen(notebook, exam) {
+function openExamScreen(notebook, exam, options = {}) {
   const draft = loadExamDraft(exam);
   examCtx = {
+    kind: options.kind || "topic",
     notebook,
     exam,
     answers: draft.answers,
@@ -2883,18 +3633,22 @@ function openExamScreen(notebook, exam) {
 
 function renderExamPage() {
   const ctx = examCtx;
+  const isSubjectExam = ctx.kind === "subject";
+  const backHref = isSubjectExam
+    ? `#/subject/${encodeURIComponent(ctx.notebook.id)}/exams`
+    : `#/notebook/${encodeURIComponent(ctx.notebook.id)}/exams`;
   document.title = `${ctx.exam.title} — Marked`;
   appEl.innerHTML = `
     <section class="exam-view shell">
       <div class="page-top">
-        <a class="back-link" href="#/notebook/${encodeURIComponent(ctx.notebook.id)}/exams"><span aria-hidden="true">←</span> ${esc(ctx.notebook.title)}</a>
+        <a class="back-link" href="${backHref}"><span aria-hidden="true">←</span> ${isSubjectExam ? "Subject exams" : esc(ctx.notebook.title)}</a>
         <span class="page-top-meta">${esc(ctx.exam.title)} · ${ctx.exam.totalMarks} marks</span>
       </div>
       <header class="exam-head">
         <div>
-          <p class="kicker">Mock exam</p>
+          <p class="kicker">${isSubjectExam ? "Subject mock exam" : "Mock exam"}</p>
           <h1>${esc(ctx.notebook.title)}</h1>
-          <p class="exam-meta">${ctx.exam.questions.length} questions · ${ctx.exam.durationMinutes} minutes${ctx.exam.coverage?.truncated ? " · built from a partial source selection" : ""}</p>
+          <p class="exam-meta">${isSubjectExam && ctx.exam.topicTitles?.length ? `${esc(ctx.exam.topicTitles.join(" · "))} · ` : ""}${ctx.exam.questions.length} questions · ${ctx.exam.durationMinutes} minutes${ctx.exam.coverage?.truncated ? " · built from a partial source selection" : ""}</p>
         </div>
         <div class="exam-clock" id="examClock">
           <span class="kicker">Time remaining</span>
@@ -3019,9 +3773,13 @@ async function submitExam(auto = false) {
     ctx.exam.durationMinutes * 60,
     Math.max(0, Math.round((Date.now() - ctx.startedAt) / 1000))
   );
+  const isSubjectExam = ctx.kind === "subject";
+  const gradeUrl = isSubjectExam
+    ? `/api/subjects/${encodeURIComponent(ctx.notebook.id)}/exams/${encodeURIComponent(ctx.exam.id)}/grade`
+    : `/api/notebooks/${encodeURIComponent(ctx.notebook.id)}/exams/${encodeURIComponent(ctx.exam.id)}/grade`;
   try {
     const response = await fetch(
-      `/api/notebooks/${encodeURIComponent(ctx.notebook.id)}/exams/${encodeURIComponent(ctx.exam.id)}/grade`,
+      gradeUrl,
       {
         method: "POST",
         headers: JSON_HEADERS,
@@ -3033,7 +3791,12 @@ async function submitExam(auto = false) {
       window.localStorage.removeItem(examDraftKey(ctx.exam.id));
       if (seq === state.seq) {
         clearExamClock();
-        navigate(`notebook/${encodeURIComponent(ctx.notebook.id)}/result/${encodeURIComponent(ctx.exam.id)}/${encodeURIComponent(data.attemptId)}`, { replace: true });
+        navigate(
+          isSubjectExam
+            ? `subject/${encodeURIComponent(ctx.notebook.id)}/result/${encodeURIComponent(ctx.exam.id)}/${encodeURIComponent(data.attemptId)}`
+            : `notebook/${encodeURIComponent(ctx.notebook.id)}/result/${encodeURIComponent(ctx.exam.id)}/${encodeURIComponent(data.attemptId)}`,
+          { replace: true }
+        );
       }
       return;
     }
@@ -3041,7 +3804,12 @@ async function submitExam(auto = false) {
     window.localStorage.removeItem(examDraftKey(ctx.exam.id));
     if (seq !== state.seq) return;
     clearExamClock();
-    navigate(`notebook/${encodeURIComponent(ctx.notebook.id)}/result/${encodeURIComponent(ctx.exam.id)}/${encodeURIComponent(data.attemptId)}`, { replace: true });
+    navigate(
+      isSubjectExam
+        ? `subject/${encodeURIComponent(ctx.notebook.id)}/result/${encodeURIComponent(ctx.exam.id)}/${encodeURIComponent(data.attemptId)}`
+        : `notebook/${encodeURIComponent(ctx.notebook.id)}/result/${encodeURIComponent(ctx.exam.id)}/${encodeURIComponent(data.attemptId)}`,
+      { replace: true }
+    );
   } catch (error) {
     if (seq !== state.seq) return;
     ctx.submitting = false;
@@ -3162,6 +3930,10 @@ function resultQuestionTemplate(q, index) {
 
 function renderResult(data) {
   document.title = `${data.exam.title} result — Marked`;
+  const isSubjectResult = data.containerKind === "subject";
+  const examHref = isSubjectResult
+    ? `#/subject/${encodeURIComponent(data.notebook.id)}/exams`
+    : `#/notebook/${encodeURIComponent(data.notebook.id)}/exams`;
   const attempt = data.attempt;
   const percentages = Number(attempt.percentage) || 0;
   const topics = new Map();
@@ -3186,12 +3958,12 @@ function renderResult(data) {
   appEl.innerHTML = `
     <section class="result-view shell">
       <div class="page-top">
-        <a class="back-link" href="#/notebook/${encodeURIComponent(data.notebook.id)}/exams"><span aria-hidden="true">←</span> All exams</a>
+        <a class="back-link" href="${examHref}"><span aria-hidden="true">←</span> ${isSubjectResult ? "Subject exams" : "All exams"}</a>
         <span class="page-top-meta">${esc(data.notebook.title)} · ${esc(data.exam.title)}</span>
       </div>
       <header class="result-hero ${bandClass}">
         <div class="result-hero-copy">
-          <p class="kicker">Marked mock exam · ${esc(formatDateTime(attempt.submittedAt))}</p>
+          <p class="kicker">${isSubjectResult ? "Marked subject mock exam" : "Marked mock exam"} · ${esc(formatDateTime(attempt.submittedAt))}</p>
           <h1><span>${attempt.marksEarned}</span><small>/ ${attempt.totalMarks}</small> <em>marks</em></h1>
           <p class="result-sub"><strong>${percentText(attempt.percentage)}</strong> · ${fullyCorrect} of ${data.questions.length} ${plural(data.questions.length, "question")} fully correct · ${esc(markBand(percentages))}</p>
         </div>
@@ -3220,7 +3992,7 @@ function renderResult(data) {
       </section>
       <footer class="result-actions">
         <div>${retake}</div>
-        <a class="btn btn-outline" href="#/notebook/${encodeURIComponent(data.notebook.id)}/exams">Back to notebook</a>
+        <a class="btn btn-outline" href="${examHref}">${isSubjectResult ? "Back to subject" : "Back to notebook"}</a>
       </footer>
       <p class="result-footnote">Objective answers were scored automatically. Written answers were marked against the rubric${aiEnabled() ? ` with ${esc(aiModelLabel())}` : ""}. The source references are shown with each question so you can check the marking.${data.exam.coverage?.truncated ? " This exam was built from a partial selection of the notebook because the source was long." : ""}</p>
     </section>
@@ -3229,22 +4001,41 @@ function renderResult(data) {
 }
 
 function bindResult(data) {
+  const isSubjectResult = data.containerKind === "subject";
   const button = appEl.querySelector("#retakeBtn");
   button?.addEventListener("click", async () => {
     if (button.disabled) return;
     const seq = state.seq;
     setButtonBusy(button, "Writing a fresh exam…");
     try {
-      const result = await api(`/api/notebooks/${encodeURIComponent(data.notebook.id)}/exams`, {
+      const result = await api(
+        isSubjectResult
+          ? `/api/subjects/${encodeURIComponent(data.notebook.id)}/exams`
+          : `/api/notebooks/${encodeURIComponent(data.notebook.id)}/exams`,
+        {
         method: "POST",
         headers: JSON_HEADERS,
-        body: JSON.stringify({
-          questionCount: data.questions.length,
-          durationMinutes: data.exam.durationMinutes
-        })
-      });
+        body: JSON.stringify(
+          isSubjectResult
+            ? {
+                topicIds: data.exam.topicIds || [],
+                questionCount: data.questions.length,
+                durationMinutes: data.exam.durationMinutes,
+                usePattern: Boolean(data.exam.usedPattern)
+              }
+            : {
+                questionCount: data.questions.length,
+                durationMinutes: data.exam.durationMinutes
+              }
+        )
+      }
+      );
       if (seq !== state.seq) return;
-      navigate(`notebook/${encodeURIComponent(data.notebook.id)}/exam/${encodeURIComponent(result.examId)}`);
+      navigate(
+        isSubjectResult
+          ? `subject/${encodeURIComponent(data.notebook.id)}/exam/${encodeURIComponent(result.examId)}`
+          : `notebook/${encodeURIComponent(data.notebook.id)}/exam/${encodeURIComponent(result.examId)}`
+      );
     } catch (error) {
       if (seq !== state.seq) return;
       resetButton(button, "Retake with fresh questions →");

@@ -14,7 +14,12 @@ We used [Terminal Industries](https://terminal-industries.com/) (Awwwards SOTD/S
 
 ## What works now
 
-- Create a notebook from up to five PDF, PPTX, DOCX, TXT or Markdown files (15 MB each).
+- Work in a real **Subject → Topic → sources** hierarchy. Each subject is one container; it can hold several topic notebooks, past papers and subject-level mock exams. Existing notebooks were auto-attached to containers by their old `subject` value (Probability and Machine learning); no notebook content was deleted.
+- Browse everything in a dedicated **Library** page (`#/library`) with subject cards, topic links, progress counts and a new-subject form. The home page is now the guided start, not a duplicate notebook list.
+- Create a topic from up to five PDF, PPTX, DOCX, TXT or Markdown files (15 MB each). **Append more files later** to an existing topic: append adds sources without replacing files, brief or exams. Files are deduped by SHA-256 content hash (a renamed copy is still caught), and stale briefs/flashcards/exams stay visible with a regenerate warning.
+- Upload **past papers at subject level**, separate from topic notes. Marked validates and dedupes them, extracts a cited pattern report (focus topics, question formats, recurring traps, recommended actions), writes worked answers per question, and can shape a fresh subject mock exam to the pattern.
+- Build a **subject-level exam** by picking one or more topics. Marked combines their cited sources, keeps per-question origin citations/page previews, marks the attempt and lets you retake with fresh questions. The subject exam history shows marks and opens the same detailed result review.
+- Follow a clearer flow: create/choose subject → add a topic → set the plan when ready → generate a brief → choose flashcards, mock exam or study plan. The brief has a “what next?” branch panel; the subject overview shows a next action and topic/past-paper/exam progression. Nothing is locked.
 - Extract text with a stable locator for every block: `p. 3` for PDF pages, `slide 4` for slides, `part 2` for documents/text. PowerPoint parsing reads only actual text runs, not slide layout/effect XML.
 - Generate a cited study brief with sections, bullet points, optional LaTeX formulas, key terms and one source-grounded **visual note**. A LangGraph visual router chooses between **process flow**, **side-by-side comparison**, **numeric plot** (bar/line/scatter SVG) and **interactive 3D preset** (atom, solar system, cell, volcano), then validates and repairs the spec.
 - On a Bayes/screening brief, explore a live **interactive model**: move prevalence, sensitivity and specificity sliders and watch PPV, true positives, false positives and the PPV curve update instantly. It is deterministic client-side maths, not a model call.
@@ -117,6 +122,16 @@ To start over, delete `marked/data/notebooks/` and restart; the sample notebook 
 6. **Get marked.** Objective answers are graded by fixed rules. Written answers are sent individually to the model with the question, model answer, rubric and cited excerpts, and must return an integer within the available marks plus concise feedback. The attempt is stored only after all answers are marked.
 7. **Review and retake.** The result page groups performance by topic and opens questions that lost marks. Each question shows a short **In short** explanation, followed by a compact source card with the file name and page/slide locator. **View page** renders the original PDF page; the noisy raw extraction is hidden behind a disclosure and is not shown inline. A fresh retake reuses the same notebook and count/duration but asks the generator for new prompts. Two attempts on the same generated exam are rejected.
 
+### Subjects, append and past papers
+
+The library is now a real hierarchy, not a substring of notebook titles. `lib/subject-store.mjs` keeps `data/subjects.json`; each subject record owns its past papers, past-paper reports and subject exams. Notebooks keep their existing content and gain `subjectId`; startup migration attaches old notes to one subject per old `subject` value, case-insensitively. The library (`#/library`) is a separate page of subject cards with topic links and counts. A subject page has Overview, Past papers and Subject mock exams tabs with a visible next step and workflow strip.
+
+Appending files (`POST /api/notebooks/:id/files`) adds up to five files to an existing topic and saves their originals where needed for PDF previews. It hashes each file with SHA-256; an identical file (even renamed) is skipped and reported. Adding sources increments `sourceRevision`; existing briefs, flashcards and exams stay intact but `sourceRevision` metadata makes the UI show an out-of-date notice until regenerated. Initial uploads also store the hash so later append dedupe works.
+
+Past papers belong to a subject (`Subject → Past papers`), not a topic. `POST /api/subjects/:id/papers` parses PDF/PPTX/DOCX/TXT/Markdown with the same extractor and dedupes by content hash. `generatePastPaperAnalysis` returns a validated, cited report: overview, priority focus topics, question formats, recurring patterns and recommendations. `generatePastPaperAnswers` returns validated worked items tied to the correct paper: restated question, final answer, steps and exact paper excerpt citations. A new subject exam can be generated with the pattern included as guidance, while facts and citations still come only from the selected topic sources. The attempt path for a past paper is a fresh pattern-shaped subject mock (with a section of worked answers for the original questions); Marked does not auto-transcribe an arbitrary paper into auto-marked questions.
+
+Subject exams (`POST /api/subjects/:id/exams`) combine the selected topics' sources under unique ids while keeping `originNotebookId` and `originSourceId` for source-page previews. They use the same timed player, grading, misconception feedback and result review as topic exams. Subject exam history stores attempts and supports retaking with the same topic choice; the result page offers a fresh retake. Study plan and flashcards remain per topic, and the subject page links into them.
+
 ### Study calendar and flashcards
 
 The **Study plan** tab is a deterministic calendar, not another AI generation call. It takes the notebook's exam date, daily minutes, brief section headings, per-topic marks from past attempts and the cards currently due. `public/study-plan.mjs` turns those inputs into dated day cards: early days study brief sections, middle days drill weak topics, later days review misses, and the exam day is a timed mock. Weak topics come from aggregating every marked answer; topics below 85% are treated as weak, so a 100% topic is not mislabelled as a gap. If there are no attempts yet, the plan suggests a diagnostic mock; if there are no weak topics, it uses mixed practice. The planner covers the next 30 days or the full range through the exam, whichever is shorter, and clearly says when only a stretch is shown. Changing the two inputs calls a tiny JSON endpoint and rebuilds the plan immediately. The sample already has an exam date and 30 minutes/day, so its calendar is available offline.
@@ -138,6 +153,10 @@ The **Flashcards** tab generates a deck from the same cited source map. `generat
 ![A deterministic study calendar shaped by marked topics and due cards](docs/screenshots/study-calendar.png)
 
 ![A source-grounded flashcard due for retrieval practice](docs/screenshots/flashcards.png)
+
+![The dedicated subject and topic library](docs/screenshots/library.png)
+
+![A subject container with its next step, workflow and topics](docs/screenshots/subject-overview.png)
 
 ![Misconception feedback on a wrong MCQ and a missed numeric question](docs/screenshots/misconception-feedback.png)
 
@@ -203,12 +222,13 @@ marked/
 │  ├─ extraction.mjs       PDF / PPTX / DOCX / text extraction and locators
 │  ├─ multipart.mjs        streaming upload parser (busboy)
 │  ├─ store.mjs            local notebook store, seed loading, summaries
+│  ├─ subject-store.mjs    subject containers, past papers, subject exams store
 │  ├─ grading.mjs          deterministic marking + total/percentage calculation
 │  ├─ flashcards.mjs       flashcard deck creation + spaced-review schedule
 │  └─ ai.mjs               Azure calls, prompts, validators, LangGraph visual router, rubric marker
 ├─ public/
 │  ├─ index.html           app shell, header/footer, source dialog
-│  ├─ app.js               hash router + views: home, notebook, brief, cards, plan, exam, result
+│  ├─ app.js               hash router + views: home, library, subject, notebook, brief, cards, plan, exam, result
 │  ├─ study-plan.mjs       deterministic exam-date + minutes study planner
 │  ├─ learning-map.mjs     weak-topic → evidence-section map model
 │  ├─ bayes-lab.mjs        deterministic Bayes prevalence lab maths
@@ -217,7 +237,7 @@ marked/
 │  ├─ fonts/               self-hosted Inter Tight, Geist Mono + licences
 │  └─ vendor/three/        locally vendored Three.js module for 3D presets
 ├─ seed/demo-notebook.json hand-authored sample notebook + 10-card sample deck
-├─ tests/                 31 node:test checks + synthetic fixtures
+├─ tests/                 35 node:test checks + synthetic fixtures
 ├─ docs/screenshots/       screenshots from the working local app
 ├─ .env.example
 └─ package.json
@@ -230,8 +250,18 @@ Dependencies are deliberately direct: `pdf-parse`, `pdfjs-dist`, `@napi-rs/canva
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/api/health` | app and AI-connection state |
-| GET | `/api/notebooks` | library summaries |
-| POST | `/api/notebooks` | multipart upload: `title`, `subject`, up to five `files` |
+| GET | `/api/library` | dedicated library: subject containers with their topic summaries |
+| POST | `/api/subjects` | create/ensure a subject container by name |
+| GET | `/api/subjects/:id` | subject overview: topics, past papers, reports, subject exams |
+| POST | `/api/subjects/:id/papers` | multipart past-paper upload with content-hash dedupe |
+| POST | `/api/subjects/:id/papers/analyze` | cited pattern report from the past papers |
+| POST | `/api/subjects/:id/papers/answers` | worked answers tied to the original paper extracts |
+| POST | `/api/subjects/:id/exams` | generate a subject exam: `topicIds`, `questionCount`, `durationMinutes`, `usePattern` |
+| GET / POST | `/api/subjects/:id/exams/:examId[/grade]` | sanitized subject exam, then mark and save an attempt |
+| GET | `/api/subjects/:id/exams/:examId/attempts/:attemptId` | subject result with per-question feedback and origin citations |
+| GET | `/api/notebooks` | notebook summaries |
+| POST | `/api/notebooks` | multipart upload: `title`, `subject` or `subjectId`, up to five `files` |
+| POST | `/api/notebooks/:id/files` | append up to five files to a topic; SHA-256 dedupe, increments `sourceRevision` |
 | GET | `/api/notebooks/:id` | notebook view: files, sources, brief, exam summaries, flashcards, topic marks |
 | POST | `/api/notebooks/:id/brief` | generate/replace the cited brief |
 | POST | `/api/notebooks/:id/plan` | set exam date + daily minutes, then the planner rebuilds client-side |
@@ -254,7 +284,7 @@ Run:
 pnpm test
 ```
 
-The last run: **31 tests passed, 0 failed** (Node 24.22.3). They cover:
+The last run: **35 tests passed, 0 failed** (Node 24.22.3). They cover:
 
 - deterministic MCQ and numeric grading, tolerance handling, blank answers, weighted marks and total/percentage arithmetic;
 - rubric-marker invocation, partial credit and blank-written-answer behaviour;
@@ -262,6 +292,7 @@ The last run: **31 tests passed, 0 failed** (Node 24.22.3). They cover:
 - Azure config/URL shape and source-digest truncation;
 - brief/exam schema validation, flow/compare/plot/3D visual specs and citations, numeric bounds and preset slots, type quotas, duplicate prompts, self-contained-prompt rejection and marks assignment;
 - the deterministic fallback visual, plus the LangGraph visual router's repair path and fallback from a failing 3D route using an injected fake model;
+- subject store uniqueness/persistence, past-paper analysis and worked-answer validation (including cross-paper citation rejection), and exam pattern guidance without treating the pattern as a factual source;
 - the deterministic study planner (exam-day inclusion, two-block minutes, weak-topic priority, high-score exclusion and the 30-day cap);
 - flashcard validation, the sample deck, due counts and the `again` / `got` interval schedule;
 - required MCQ `optionNotes` and numeric `misconception` fields, the seeded misconception notes, the topic-to-evidence knowledge map and the Bayes lab's exact examples (9 true positives, 99 false positives, 8.3% → 50% PPV);
@@ -287,6 +318,9 @@ Manual/integration checks against the running app:
 - Misconception QA: a live 5-question exam generation with misconception fields required succeeded in about 7.8 s; both MCQs had four option notes and the numeric question had a misconception. On a graded sample result with two wrong answers, the result page showed the two correct **Misconception check** blocks. A wrong MCQ and a missed numeric question both displayed their seeded notes.
 - Evidence-map QA: after the sample was marked 11/14 with two wrong answers, the planner showed 9 topic nodes, 3 brief-section nodes and 10 shared-evidence links, with weak nodes in orange and strong nodes in green. The map and calendar had zero horizontal page overflow at 1440 px; the full calendar was also checked at 320–2560 px.
 - Bayes-lab QA: the lab appeared between the sample visual note and sections. Its initial state showed 9 true positives, 99 false positives, 108 positives and 8.3% PPV; moving the prevalence slider from 1% to 10% updated to 90, 90, 180 and 50% PPV without a network call or model step. The view had no console errors and no page overflow.
+- Subject migration QA: existing notebooks auto-attached as **Probability** (1 topic) and **Machine learning** (3 topics: Machine learning, Data preprocessing, SVM); source counts and existing briefs/exams/cards were unchanged. The dedicated library, subject overview, past-paper and subject-exam tabs rendered in Chrome without console errors at 1440 px.
+- Append QA on an isolated subject/topic: the same file uploaded twice was skipped by SHA-256; a renamed copy was also skipped; one new file appended (source revision 1 → 2). Through the UI, a later append moved the revision to 3 and the existing brief still displayed with a clear “built from earlier sources” warning. The QA subject and topic were then removed and `data/subjects.json` restored to the pre-QA state.
+- Past-paper QA on the isolated subject: one paper uploaded; a renamed duplicate was skipped. Live analysis returned 6 cited priority topics, 6 question formats and 5 recurring patterns in about 6 s; worked answers returned 8 items. A pattern-guided 5-question subject exam generated in about 6 s (2 MCQ + 1 numeric + 2 short, 10 marks), completed through the browser, marked 4/10, and showed 5 reviewed questions with 6 cited source references and no console errors. The subject exam form successfully generated a second pattern-guided exam (Subject mock exam 02) as well.
 - Without credentials: health shows `enabled:false`, the header says Preview mode, generation is disabled in the UI, API generation returns 503, and the sample exam remains startable.
 
 This is a functional prototype evaluation, not a learning-outcome study. No claims are made about retention gains.
@@ -299,6 +333,8 @@ These were considered in [the plan](../DIRECTION_PLAN.md) and left out of the ap
 - a general interactive-lesson generator or drag-to-match questions. The single Bayes lab is deterministic and purpose-built; the study calendar is deterministic rather than an adaptive AI coach, and does not sync to an external calendar or send reminders;
 - a full prerequisite ontology or generative knowledge graph. The learning map is an evidence-linked weak-topic slice, not autogenerated prerequisite claims;
 - AI-generated bitmap illustrations or arbitrary generated SVG/HTML/JS. Visual notes are limited to validated flow, compare, plot and scene3d specs; 3D uses fixed preset scene builders, not model-written Three.js code;
+- Duolingo-style locked learning paths or prerequisite unlocking; the current brief and evidence map are recommended by the user to be enough. Subject-level planner aggregation is not included: the study plan and flashcard deck remain per topic and the subject page links into them.
+- automatic transcription of an arbitrary past paper into an auto-marked attempt. Past papers produce cited solutions and pattern-shaped fresh mocks; the exact original paper is not converted into MCQ/numeric/short questions by OCR.
 - audio/podcast, voice quiz, animated whiteboard or video;
 - arbitrary 3D mini-apps, Python/Blender sandboxes, a general physics simulation engine or arbitrary code execution beyond the four preset 3D study models and the one Bayes lab;
 - Docker containers, per-user cloud environments, accounts, sync, a database or queues.

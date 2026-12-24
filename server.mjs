@@ -1,5 +1,6 @@
 import http from "node:http";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { readFileSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -9,11 +10,14 @@ import { extractFile, ExtractionError, MAX_FILE_BYTES, ACCEPTED_EXTENSIONS } fro
 import { parseMultipart, UploadError } from "./lib/multipart.mjs";
 import { markExam, examTotalMarks } from "./lib/grading.mjs";
 import { createFlashcardDeck, flashcardStats, reviewFlashcard } from "./lib/flashcards.mjs";
+import { SubjectStore } from "./lib/subject-store.mjs";
 import {
   getAiConfig,
   generateBrief,
   generateExam,
   generateFlashcards,
+  generatePastPaperAnalysis,
+  generatePastPaperAnswers,
   gradeShortAnswer,
   AiProviderError
 } from "./lib/ai.mjs";
@@ -26,8 +30,11 @@ const MAX_JSON_BYTES = 1024 * 1024;
 loadDotEnv(path.join(HERE, ".env"));
 
 const store = new NotebookStore();
+const subjectStore = new SubjectStore();
 await store.init();
+await subjectStore.init();
 await store.ensureDemo();
+await syncNotebookSubjects();
 
 const port = Number(process.env.PORT) || 4180;
 const host = process.env.HOST || "127.0.0.1";
@@ -300,6 +307,93 @@ async function getNotebookOrThrow(id) {
   return notebook;
 }
 
+async function syncNotebookSubjects() {
+  for (const notebook of await store.listNotebooks()) {
+    let subject = notebook.subjectId ? await subjectStore.getSubject(notebook.subjectId) : null;
+    if (!subject) subject = await subjectStore.ensureSubject(notebook.subject || "General");
+    if (notebook.subjectId !== subject.id || notebook.subject !== subject.name) {
+      notebook.subjectId = subject.id;
+      notebook.subject = subject.name;
+      await store.saveNotebook(notebook);
+    }
+  }
+}
+
+async function getSubjectOrThrow(id) {
+  const subject = await subjectStore.getSubject(id);
+  if (!subject) {
+    const error = new Error("Subject not found.");
+    error.status = 404;
+    throw error;
+  }
+  return subject;
+}
+
+function pastPaperSources(subject) {
+  return (subject.pastPapers || []).flatMap((paper) =>
+    (paper.blocks || []).map((block, index) => ({
+      id: `pp_${paper.id}_${index + 1}`,
+      paperId: paper.id,
+      fileName: paper.name,
+      kind: paper.kind,
+      locator: block.locator,
+      text: block.text,
+      charCount: block.text.length
+    }))
+  );
+}
+
+function paperView(paper) {
+  return {
+    id: paper.id,
+    name: paper.name,
+    kind: paper.kind,
+    bytes: paper.bytes,
+    unitCount: paper.unitCount,
+    unit: paper.unit,
+    blockCount: (paper.blocks || []).length,
+    uploadedAt: paper.uploadedAt
+  };
+}
+
+function subjectSummary(subject, topics) {
+  return {
+    id: subject.id,
+    name: subject.name,
+    createdAt: subject.createdAt,
+    updatedAt: subject.updatedAt,
+    paperRevision: subject.paperRevision || 1,
+    topics: topics.map(notebookSummary),
+    topicCount: topics.length,
+    pastPaperCount: (subject.pastPapers || []).length,
+    pastPaperAnalysisReady: Boolean(subject.pastPaperAnalysis),
+    pastPaperAnswersReady: Boolean(subject.pastPaperAnswers),
+    examCount: (subject.exams || []).length
+  };
+}
+
+function subjectExamSummary(exam) {
+  return {
+    ...examSummary(exam),
+    topicIds: exam.topicIds || [],
+    topicTitles: exam.topicTitles || [],
+    usedPattern: Boolean(exam.usedPattern),
+    latestAttemptId: exam.attempts?.length ? exam.attempts[exam.attempts.length - 1].id : null
+  };
+}
+
+async function subjectView(subject) {
+  const topics = (await store.listNotebooks()).filter((notebook) => notebook.subjectId === subject.id);
+  return {
+    subject: subjectSummary(subject, topics),
+    pastPapers: (subject.pastPapers || []).map(paperView),
+    pastPaperSources: pastPaperSources(subject),
+    pastPaperAnalysis: subject.pastPaperAnalysis || null,
+    pastPaperAnswers: subject.pastPaperAnswers || null,
+    exams: (subject.exams || []).map(subjectExamSummary)
+  };
+}
+
 async function createNotebookFromUpload(req, res) {
   const { fields, files } = await parseMultipart(req, {
     maxFiles: 5,
@@ -315,9 +409,20 @@ async function createNotebookFromUpload(req, res) {
   const firstTitle = fields.title
     ? clampText(fields.title, 100)
     : clampText(path.basename(files[0].filename, path.extname(files[0].filename)), 100);
+  let subject = null;
+  if (fields.subjectId) {
+    subject = await subjectStore.getSubject(String(fields.subjectId).trim());
+    if (!subject) {
+      const error = new Error("Subject not found. Choose a subject from the library.");
+      error.status = 404;
+      throw error;
+    }
+  }
+  if (!subject) subject = await subjectStore.ensureSubject(fields.subject || "General");
   const notebook = emptyNotebook({
     title: firstTitle || "Untitled notebook",
-    subject: clampText(fields.subject, 80),
+    subject: subject.name,
+    subjectId: subject.id,
     examDate: validateExamDate(fields.examDate),
     dailyMinutes: validateDailyMinutes(fields.dailyMinutes)
   });
@@ -340,6 +445,7 @@ async function createNotebookFromUpload(req, res) {
       kind: extraction.kind,
       mimeType: file.mimeType,
       bytes: file.buffer.length,
+      sha256: createHash("sha256").update(file.buffer).digest("hex"),
       unitCount: extraction.pageCount,
       unit: extraction.unit,
       charCount,
@@ -363,6 +469,7 @@ async function createNotebookFromUpload(req, res) {
     throw new UploadError("No readable text was found in the uploaded files.");
   }
   await store.createNotebook(notebook);
+  await subjectStore.saveSubject(subject);
   for (const original of pdfOriginals) {
     try {
       await store.saveOriginal(notebook.id, original.storedName, original.buffer);
@@ -371,6 +478,465 @@ async function createNotebookFromUpload(req, res) {
     }
   }
   sendJson(res, 201, { id: notebook.id, notebook: notebookSummary(notebook) });
+}
+
+async function handleAppendFiles(req, res, id) {
+  const { files } = await parseMultipart(req, {
+    maxFiles: 5,
+    maxFileBytes: MAX_FILE_BYTES
+  });
+  if (!files.length) throw new UploadError("Choose at least one file to add.");
+  if (files.some((file) => file.truncated)) throw new UploadError("One of the files is too large.", 413);
+  const notebook = await getNotebookOrThrow(id);
+  notebook.files = notebook.files || [];
+  notebook.sources = notebook.sources || [];
+  let fileNumber = 0;
+  for (const file of notebook.files) {
+    const match = /^f(\d+)$/.exec(file.id || "");
+    if (match) fileNumber = Math.max(fileNumber, Number(match[1]));
+  }
+  let sourceNumber = 0;
+  for (const source of notebook.sources) {
+    const match = /^s(\d+)$/.exec(source.id || "");
+    if (match) sourceNumber = Math.max(sourceNumber, Number(match[1]));
+  }
+  const hashes = new Set(notebook.files.map((file) => file.sha256).filter(Boolean));
+  const signatures = new Set(
+    notebook.files.map(
+      (file) => `${String(file.name || "").toLowerCase()}|${Number(file.bytes) || 0}`
+    )
+  );
+  const added = [];
+  const skipped = [];
+  const originals = [];
+  for (const file of files) {
+    const sha256 = createHash("sha256").update(file.buffer).digest("hex");
+    const signature = `${String(file.filename).toLowerCase()}|${file.buffer.length}`;
+    if (hashes.has(sha256) || signatures.has(signature)) {
+      skipped.push({ name: file.filename, reason: "Same file is already in this topic." });
+      continue;
+    }
+    const extraction = await extractFile(file.buffer, file.filename);
+    const fileId = `f${++fileNumber}`;
+    const storedName =
+      extraction.kind === "pdf"
+        ? `${fileId}${path.extname(file.filename).toLowerCase() || ".pdf"}`
+        : undefined;
+    notebook.files.push({
+      id: fileId,
+      name: file.filename,
+      kind: extraction.kind,
+      mimeType: file.mimeType,
+      bytes: file.buffer.length,
+      sha256,
+      unitCount: extraction.pageCount,
+      unit: extraction.unit,
+      charCount: extraction.blocks.reduce((sum, block) => sum + block.text.length, 0),
+      ...(storedName ? { storedName } : {})
+    });
+    if (storedName) originals.push({ storedName, buffer: file.buffer });
+    for (const block of extraction.blocks) {
+      notebook.sources.push({
+        id: `s${++sourceNumber}`,
+        fileId,
+        fileName: file.filename,
+        kind: extraction.kind,
+        locator: block.locator,
+        text: block.text,
+        charCount: block.text.length
+      });
+    }
+    hashes.add(sha256);
+    signatures.add(signature);
+    added.push({ id: fileId, name: file.filename, sourcesAdded: extraction.blocks.length });
+  }
+  if (added.length) {
+    notebook.sourceRevision = (notebook.sourceRevision || 1) + 1;
+    await store.saveNotebook(notebook);
+    for (const original of originals) {
+      try {
+        await store.saveOriginal(notebook.id, original.storedName, original.buffer);
+      } catch (error) {
+        console.error("[append] Could not keep the PDF for page previews:", error?.message || error);
+      }
+    }
+  }
+  sendJson(res, added.length ? 201 : 200, {
+    added,
+    skipped,
+    sourceRevision: notebook.sourceRevision || 1,
+    notebook: notebookSummary(notebook)
+  });
+}
+
+async function handleLibrary(req, res) {
+  const notebooks = await store.listNotebooks();
+  const subjects = (await subjectStore.listSubjects())
+    .map((subject) =>
+      subjectSummary(
+        subject,
+        notebooks.filter((notebook) => notebook.subjectId === subject.id)
+      )
+    )
+    .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+  sendJson(res, 200, { subjects });
+}
+
+async function handleCreateSubject(req, res) {
+  const body = await requireJson(req);
+  const name = clampText(body.name || "", 80);
+  if (!name || name.length < 2) {
+    const error = new Error("Give the subject a name of at least 2 characters.");
+    error.status = 400;
+    throw error;
+  }
+  const subject = await subjectStore.ensureSubject(name);
+  const topics = (await store.listNotebooks()).filter((notebook) => notebook.subjectId === subject.id);
+  sendJson(res, 201, { subject: subjectSummary(subject, topics) });
+}
+
+async function handleUploadPastPapers(req, res, id) {
+  const { files } = await parseMultipart(req, {
+    maxFiles: 5,
+    maxFileBytes: MAX_FILE_BYTES
+  });
+  if (!files.length) throw new UploadError("Choose at least one past-paper file.");
+  if (files.some((file) => file.truncated)) throw new UploadError("One of the files is too large.", 413);
+  const subject = await getSubjectOrThrow(id);
+  subject.pastPapers = subject.pastPapers || [];
+  const hashes = new Set(subject.pastPapers.map((paper) => paper.sha256).filter(Boolean));
+  const added = [];
+  const skipped = [];
+  for (const file of files) {
+    const sha256 = createHash("sha256").update(file.buffer).digest("hex");
+    if (hashes.has(sha256)) {
+      skipped.push({ name: file.filename, reason: "This past paper is already in the subject." });
+      continue;
+    }
+    const extraction = await extractFile(file.buffer, file.filename);
+    subject.pastPapers.push({
+      id: newId("paper"),
+      name: file.filename,
+      kind: extraction.kind,
+      mimeType: file.mimeType,
+      bytes: file.buffer.length,
+      sha256,
+      unitCount: extraction.pageCount,
+      unit: extraction.unit,
+      uploadedAt: new Date().toISOString(),
+      blocks: extraction.blocks.map((block) => ({
+        locator: block.locator,
+        text: block.text,
+        charCount: block.text.length
+      }))
+    });
+    hashes.add(sha256);
+    added.push({ name: file.filename });
+  }
+  if (added.length) {
+    subject.paperRevision = (subject.paperRevision || 1) + 1;
+    await subjectStore.saveSubject(subject);
+  }
+  sendJson(res, added.length ? 201 : 200, {
+    added,
+    skipped,
+    pastPapers: subject.pastPapers.map(paperView)
+  });
+}
+
+function pastPaperPayload(subject) {
+  return {
+    subjectName: subject.name,
+    papers: (subject.pastPapers || []).map((paper) => ({ id: paper.id, name: paper.name })),
+    sources: pastPaperSources(subject)
+  };
+}
+
+async function handleAnalyzePastPapers(req, res, id) {
+  const config = ensureAiOrThrow();
+  const subject = await getSubjectOrThrow(id);
+  const payload = pastPaperPayload(subject);
+  if (!payload.sources.length) {
+    const error = new Error("Upload at least one past paper first.");
+    error.status = 400;
+    throw error;
+  }
+  const generated = await generatePastPaperAnalysis(config, payload);
+  subject.pastPaperAnalysis = {
+    generatedAt: new Date().toISOString(),
+    model: generated.model,
+    coverage: {
+      truncated: Boolean(generated.truncated),
+      includedSourceIds: generated.includedIds || [],
+      totalBlockCount: payload.sources.length
+    },
+    paperRevision: subject.paperRevision || 1,
+    data: generated.analysis
+  };
+  await subjectStore.saveSubject(subject);
+  sendJson(res, 200, {
+    pastPaperAnalysis: subject.pastPaperAnalysis,
+    subject: subjectSummary(subject, (await store.listNotebooks()).filter((notebook) => notebook.subjectId === subject.id))
+  });
+}
+
+async function handlePastPaperAnswers(req, res, id) {
+  const config = ensureAiOrThrow();
+  const subject = await getSubjectOrThrow(id);
+  const payload = pastPaperPayload(subject);
+  if (!payload.sources.length) {
+    const error = new Error("Upload at least one past paper first.");
+    error.status = 400;
+    throw error;
+  }
+  const generated = await generatePastPaperAnswers(config, payload);
+  subject.pastPaperAnswers = {
+    generatedAt: new Date().toISOString(),
+    model: generated.model,
+    coverage: {
+      truncated: Boolean(generated.truncated),
+      includedSourceIds: generated.includedIds || [],
+      totalBlockCount: payload.sources.length
+    },
+    paperRevision: subject.paperRevision || 1,
+    items: generated.items
+  };
+  await subjectStore.saveSubject(subject);
+  sendJson(res, 200, { pastPaperAnswers: subject.pastPaperAnswers });
+}
+
+function combineTopicSources(topics) {
+  const sources = [];
+  let number = 0;
+  for (const topic of topics) {
+    for (const source of sourcesForView(topic)) {
+      sources.push({
+        ...source,
+        id: `s${++number}`,
+        originNotebookId: topic.id,
+        originSourceId: source.id,
+        topicTitle: topic.title
+      });
+    }
+  }
+  return sources;
+}
+
+function findSubjectExam(subject, examId) {
+  const exam = (subject.exams || []).find((item) => item.id === examId);
+  if (!exam) {
+    const error = new Error("Subject exam not found.");
+    error.status = 404;
+    throw error;
+  }
+  return exam;
+}
+
+async function handleCreateSubjectExam(req, res, id) {
+  const config = ensureAiOrThrow();
+  const subject = await getSubjectOrThrow(id);
+  const body = await requireJson(req);
+  const topicIds = Array.isArray(body.topicIds)
+    ? [...new Set(body.topicIds.map((value) => String(value)))]
+    : [];
+  if (!topicIds.length) {
+    const error = new Error("Choose at least one topic for this subject exam.");
+    error.status = 400;
+    throw error;
+  }
+  const topics = (await store.listNotebooks()).filter(
+    (notebook) => notebook.subjectId === subject.id && topicIds.includes(notebook.id)
+  );
+  if (topics.length !== topicIds.length) {
+    const error = new Error("One or more selected topics are not in this subject.");
+    error.status = 400;
+    throw error;
+  }
+  const count = Number(body.questionCount);
+  if (![5, 10, 15].includes(count)) {
+    const error = new Error("Choose 5, 10 or 15 questions.");
+    error.status = 400;
+    throw error;
+  }
+  const durationMinutes = Number(body.durationMinutes);
+  if (!Number.isInteger(durationMinutes) || durationMinutes < 1 || durationMinutes > 240) {
+    const error = new Error("Choose an exam duration between 1 and 240 minutes.");
+    error.status = 400;
+    throw error;
+  }
+  const sources = combineTopicSources(topics);
+  if (!sources.length) {
+    const error = new Error("The selected topics have no extracted sources.");
+    error.status = 400;
+    throw error;
+  }
+  const usePattern = Boolean(body.usePattern && subject.pastPaperAnalysis?.data);
+  const avoidPrompts = (subject.exams || []).flatMap((exam) =>
+    (exam.questions || []).map((question) => question.prompt)
+  );
+  const generated = await generateExam(config, {
+    title: subject.name,
+    subject: subject.name,
+    sources,
+    count,
+    avoidPrompts,
+    pattern: usePattern ? subject.pastPaperAnalysis.data : null
+  });
+  const included = new Set(generated.includedIds || []);
+  const now = new Date().toISOString();
+  const exam = {
+    id: newId("ex"),
+    number: (subject.exams || []).length + 1,
+    title: `Subject mock exam ${String((subject.exams || []).length + 1).padStart(2, "0")}`,
+    createdAt: now,
+    durationMinutes,
+    status: "ready",
+    questions: generated.questions,
+    totalMarks: examTotalMarks(generated.questions),
+    model: generated.model,
+    topicIds: topics.map((topic) => topic.id),
+    topicTitles: topics.map((topic) => topic.title),
+    topicSourceRevisions: Object.fromEntries(
+      topics.map((topic) => [topic.id, topic.sourceRevision || 1])
+    ),
+    sources: sources.filter((source) => included.has(source.id)),
+    coverage: {
+      truncated: Boolean(generated.truncated),
+      includedSourceIds: generated.includedIds || [],
+      totalSourceCount: sources.length
+    },
+    usedPattern: usePattern,
+    attempts: []
+  };
+  subject.exams = subject.exams || [];
+  subject.exams.push(exam);
+  await subjectStore.saveSubject(subject);
+  sendJson(res, 201, { examId: exam.id, exam: publicExam(exam) });
+}
+
+function subjectResultPayload(subject, exam, attempt) {
+  const answerByQuestion = new Map(attempt.answers.map((answer) => [answer.questionId, answer]));
+  return {
+    containerKind: "subject",
+    subject: { id: subject.id, name: subject.name },
+    notebook: { id: subject.id, title: subject.name, subject: subject.name },
+    exam: {
+      id: exam.id,
+      number: exam.number,
+      title: exam.title,
+      createdAt: exam.createdAt,
+      durationMinutes: exam.durationMinutes,
+      totalMarks: exam.totalMarks,
+      coverage: exam.coverage || null,
+      topicIds: exam.topicIds || topicIdsForExam(subject, exam),
+      topicTitles: exam.topicTitles || [],
+      usedPattern: Boolean(exam.usedPattern)
+    },
+    attempt: {
+      id: attempt.id,
+      submittedAt: attempt.submittedAt,
+      timeUsedSeconds: attempt.timeUsedSeconds,
+      marksEarned: attempt.marksEarned,
+      totalMarks: attempt.totalMarks,
+      percentage: attempt.percentage
+    },
+    questions: exam.questions.map((question) => {
+      const answer = answerByQuestion.get(question.id);
+      return {
+        ...question,
+        response: answer?.response ?? null,
+        marksAwarded: answer?.marksAwarded ?? 0,
+        maxMarks: answer?.maxMarks ?? question.marks,
+        feedback: answer?.feedback || "",
+        correct: Boolean(answer?.correct)
+      };
+    }),
+    sources: exam.sources || []
+  };
+}
+
+function topicIdsForExam(subject, exam) {
+  return exam.topicIds || [];
+}
+
+async function handleGetSubjectExam(req, res, id, examId) {
+  const subject = await getSubjectOrThrow(id);
+  const exam = findSubjectExam(subject, examId);
+  sendJson(res, 200, {
+    subject: { id: subject.id, name: subject.name, title: subject.name },
+    exam: {
+      ...publicExam(exam),
+      topicIds: exam.topicIds || [],
+      topicTitles: exam.topicTitles || [],
+      usedPattern: Boolean(exam.usedPattern)
+    }
+  });
+}
+
+async function handleGradeSubjectExam(req, res, id, examId) {
+  const subject = await getSubjectOrThrow(id);
+  const exam = findSubjectExam(subject, examId);
+  if (exam.status === "completed" && exam.attempts?.length) {
+    sendJson(res, 409, {
+      error: "This subject exam has already been marked.",
+      attemptId: exam.attempts[exam.attempts.length - 1].id
+    });
+    return;
+  }
+  const body = await requireJson(req);
+  if (!body.answers || typeof body.answers !== "object" || Array.isArray(body.answers)) {
+    const error = new Error("The exam responses were missing.");
+    error.status = 400;
+    throw error;
+  }
+  const config = getAiConfig();
+  const hasShort = exam.questions.some((question) => question.type === "short");
+  if (hasShort && !config.enabled) {
+    throw new AiProviderError(
+      "This exam has written answers that need the AI marker. Connect Azure in .env and try again.",
+      503
+    );
+  }
+  let attempt;
+  try {
+    attempt = await markExam(exam, body.answers, {
+      timeUsedSeconds: body.timeUsedSeconds,
+      shortGrader: hasShort
+        ? ({ question, response }) =>
+            gradeShortAnswer(config, { question, sources: exam.sources || [], response })
+        : null
+    });
+  } catch (error) {
+    if (error instanceof AiProviderError) throw error;
+    console.error("[subject-grading] Could not mark subject exam:", error?.message || error);
+    throw error;
+  }
+  exam.attempts = exam.attempts || [];
+  exam.attempts.push(attempt);
+  exam.status = "completed";
+  exam.completedAt = attempt.submittedAt;
+  await subjectStore.saveSubject(subject);
+  sendJson(res, 200, {
+    attemptId: attempt.id,
+    attempt: {
+      id: attempt.id,
+      marksEarned: attempt.marksEarned,
+      totalMarks: attempt.totalMarks,
+      percentage: attempt.percentage
+    }
+  });
+}
+
+async function handleGetSubjectResult(req, res, id, examId, attemptId) {
+  const subject = await getSubjectOrThrow(id);
+  const exam = findSubjectExam(subject, examId);
+  const attempt = (exam.attempts || []).find((item) => item.id === attemptId);
+  if (!attempt) {
+    const error = new Error("Result not found.");
+    error.status = 404;
+    throw error;
+  }
+  sendJson(res, 200, subjectResultPayload(subject, exam, attempt));
 }
 
 function ensureAiOrThrow() {
@@ -396,6 +962,7 @@ async function handleCreateBrief(req, res, id) {
     ...generated.brief,
     generatedAt: new Date().toISOString(),
     model: generated.model,
+    sourceRevision: notebook.sourceRevision || 1,
     coverage: {
       truncated: Boolean(generated.truncated),
       includedSourceIds: generated.includedIds || [],
@@ -466,6 +1033,7 @@ async function handleCreateFlashcards(req, res, id) {
     model: generated.model,
     coverage
   });
+  notebook.flashcards.sourceRevision = notebook.sourceRevision || 1;
   await store.saveNotebook(notebook);
   sendJson(res, 201, { flashcards: notebook.flashcards, coverage });
 }
@@ -542,6 +1110,7 @@ async function handleCreateExam(req, res, id) {
     questions: generated.questions,
     totalMarks: examTotalMarks(generated.questions),
     model: generated.model,
+    sourceRevision: notebook.sourceRevision || 1,
     coverage: {
       truncated: Boolean(generated.truncated),
       includedSourceIds: generated.includedIds || [],
@@ -801,8 +1370,57 @@ async function handleApi(req, res, pathname) {
     await createNotebookFromUpload(req, res);
     return;
   }
+  if ((pathname === "/api/library" || pathname === "/api/subjects") && method === "GET") {
+    await handleLibrary(req, res);
+    return;
+  }
+  if (pathname === "/api/subjects" && method === "POST") {
+    await handleCreateSubject(req, res);
+    return;
+  }
 
   const parts = segments.slice(1).map((part) => decodeURIComponent(part));
+  if (parts[0] === "subjects" && parts[1]) {
+    const subjectId = parts[1];
+    const subject = await getSubjectOrThrow(subjectId);
+    if (parts.length === 2 && method === "GET") {
+      sendJson(res, 200, await subjectView(subject));
+      return;
+    }
+    if (parts.length === 3 && parts[2] === "papers" && method === "POST") {
+      await handleUploadPastPapers(req, res, subjectId);
+      return;
+    }
+    if (parts.length === 4 && parts[2] === "papers" && parts[3] === "analyze" && method === "POST") {
+      await handleAnalyzePastPapers(req, res, subjectId);
+      return;
+    }
+    if (parts.length === 4 && parts[2] === "papers" && parts[3] === "answers" && method === "POST") {
+      await handlePastPaperAnswers(req, res, subjectId);
+      return;
+    }
+    if (parts.length === 3 && parts[2] === "exams" && method === "POST") {
+      await handleCreateSubjectExam(req, res, subjectId);
+      return;
+    }
+    if (parts.length === 4 && parts[2] === "exams" && method === "GET") {
+      await handleGetSubjectExam(req, res, subjectId, parts[3]);
+      return;
+    }
+    if (parts.length === 5 && parts[2] === "exams" && parts[4] === "grade" && method === "POST") {
+      await handleGradeSubjectExam(req, res, subjectId, parts[3]);
+      return;
+    }
+    if (
+      parts.length === 6 &&
+      parts[2] === "exams" &&
+      parts[4] === "attempts" &&
+      method === "GET"
+    ) {
+      await handleGetSubjectResult(req, res, subjectId, parts[3], parts[5]);
+      return;
+    }
+  }
   if (parts[0] === "notebooks" && parts[1] && safeNotebookId(parts[1])) {
     const id = parts[1];
     if (parts.length === 2) {
@@ -825,6 +1443,10 @@ async function handleApi(req, res, pathname) {
     }
     if (parts.length === 3 && parts[2] === "brief" && method === "POST") {
       await handleCreateBrief(req, res, id);
+      return;
+    }
+    if (parts.length === 3 && parts[2] === "files" && method === "POST") {
+      await handleAppendFiles(req, res, id);
       return;
     }
     if (parts.length === 3 && parts[2] === "plan" && method === "POST") {
