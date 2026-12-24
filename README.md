@@ -17,12 +17,14 @@ We used [Terminal Industries](https://terminal-industries.com/) (Awwwards SOTD/S
 - Create a notebook from up to five PDF, PPTX, DOCX, TXT or Markdown files (15 MB each).
 - Extract text with a stable locator for every block: `p. 3` for PDF pages, `slide 4` for slides, `part 2` for documents/text. PowerPoint parsing reads only actual text runs, not slide layout/effect XML.
 - Generate a cited study brief with sections, bullet points, optional LaTeX formulas, key terms and one source-grounded **visual note**. A LangGraph visual router chooses between **process flow**, **side-by-side comparison**, **numeric plot** (bar/line/scatter SVG) and **interactive 3D preset** (atom, solar system, cell, volcano), then validates and repairs the spec.
+- Get a **study calendar** built from the exam date, daily minutes, brief sections, marked topic performance and cards due. The plan is deterministic and needs no model call; it splits daily time into two focused blocks (or one under 30 minutes) covering brief study, weak-topic drills, recall and timed exams. Existing notebooks can set their exam date and daily minutes in the Study plan tab.
+- Generate a **flashcard deck** of 6–16 source-grounded cards, each with a question, answer, optional hint/topic and citations. Reviewing is offline: `Again` returns a card in 10 minutes, `Got it` schedules 1 day → 3 days → increasingly longer intervals. A seeded 10-card deck makes the feature try-able without an API key.
 - Generate a timed mock exam with an exact mix of multiple-choice, calculation and written-answer questions. Every question prompt is standalone: it must restate the scenario, data and numbers rather than telling the learner to look at “Example 2” or “the slide”.
 - Sit the exam without seeing the answer key. Answers are saved locally as you go; the countdown uses an end timestamp, so reloading does not reset the time.
 - Submit an exam and get a mark out of the total, a percentage, per-topic breakdown, per-question feedback, the expected answer, an **In short** explanation and a compact file/page citation behind it.
 - Written answers are marked against the question's rubric by the AI marker. Multiple-choice and numeric answers are scored deterministically, so they do not need an AI call.
 - Retake from a result with fresh questions; previous prompts are passed back to the generator to avoid repeats.
-- Reset the sample notebook. Uploaded notebooks can be deleted from the notebook header (including extracted text, exams and attempts).
+- Reset the sample notebook. Uploaded notebooks can be deleted from the notebook header (including extracted text, flashcards, study-plan settings, exams and attempts).
 - Open citations while reading the brief. For uploaded PDFs the dialog shows the **original page image**, with the raw extracted text tucked into a closed “View extracted text” disclosure as an audit fallback.
 - Responsive layout: the page shell scales with the display (up to 1980 px wide) instead of sitting in a fixed 1120 px column; the exam player widens its question column while keeping the answer map beside it. Horizontal overflow was checked at 320, 390, 768, 1024, 1440, 1920, 2560 and 3440 px.
 
@@ -114,6 +116,12 @@ To start over, delete `marked/data/notebooks/` and restart; the sample notebook 
 6. **Get marked.** Objective answers are graded by fixed rules. Written answers are sent individually to the model with the question, model answer, rubric and cited excerpts, and must return an integer within the available marks plus concise feedback. The attempt is stored only after all answers are marked.
 7. **Review and retake.** The result page groups performance by topic and opens questions that lost marks. Each question shows a short **In short** explanation, followed by a compact source card with the file name and page/slide locator. **View page** renders the original PDF page; the noisy raw extraction is hidden behind a disclosure and is not shown inline. A fresh retake reuses the same notebook and count/duration but asks the generator for new prompts. Two attempts on the same generated exam are rejected.
 
+### Study calendar and flashcards
+
+The **Study plan** tab is a deterministic calendar, not another AI generation call. It takes the notebook's exam date, daily minutes, brief section headings, per-topic marks from past attempts and the cards currently due. `public/study-plan.mjs` turns those inputs into dated day cards: early days study brief sections, middle days drill weak topics, later days review misses, and the exam day is a timed mock. Weak topics come from aggregating every marked answer; topics below 85% are treated as weak, so a 100% topic is not mislabelled as a gap. If there are no attempts yet, the plan suggests a diagnostic mock; if there are no weak topics, it uses mixed practice. The planner covers the next 30 days or the full range through the exam, whichever is shorter, and clearly says when only a stretch is shown. Changing the two inputs calls a tiny JSON endpoint and rebuilds the plan immediately. The sample already has an exam date and 30 minutes/day, so its calendar is available offline.
+
+The **Flashcards** tab generates a deck from the same cited source map. `generateFlashcards` asks for a compact retrieval-practice deck and validates count, front/back length, duplicate questions and exact `sourceIds`. The browser shows one due card at a time: it reveals the answer only on demand, offers an optional hint, and accepts **Again** (back in 10 minutes) or **Got it** (1 day → 3 days → longer, capped at 90 days). Review state is stored on each card in the notebook JSON, so it survives a reload. A deck can be browsed and regenerated; regenerating resets its schedule after confirmation. The seeded sample has 10 hand-authored cards so the complete reveal-and-rate flow works without an AI key. If AI is offline, an existing deck can still be reviewed.
+
 ![The exam player](docs/screenshots/exam.png)
 
 ![A marked exam with per-question feedback](docs/screenshots/marked-result.png)
@@ -123,6 +131,10 @@ To start over, delete `marked/data/notebooks/` and restart; the sample notebook 
 ![A router-generated line plot in the study brief](docs/screenshots/visual-router-plot.png)
 
 ![A router-generated interactive atom preset in the study brief](docs/screenshots/visual-router-3d.png)
+
+![A deterministic study calendar shaped by marked topics and due cards](docs/screenshots/study-calendar.png)
+
+![A source-grounded flashcard due for retrieval practice](docs/screenshots/flashcards.png)
 
 ### Why diagrams are structured, not AI bitmaps
 
@@ -177,16 +189,18 @@ marked/
 │  ├─ multipart.mjs        streaming upload parser (busboy)
 │  ├─ store.mjs            local notebook store, seed loading, summaries
 │  ├─ grading.mjs          deterministic marking + total/percentage calculation
+│  ├─ flashcards.mjs       flashcard deck creation + spaced-review schedule
 │  └─ ai.mjs               Azure calls, prompts, validators, LangGraph visual router, rubric marker
 ├─ public/
 │  ├─ index.html           app shell, header/footer, source dialog
-│  ├─ app.js               hash router + views: home, notebook, brief, exam, result
+│  ├─ app.js               hash router + views: home, notebook, brief, cards, plan, exam, result
+│  ├─ study-plan.mjs       deterministic exam-date + minutes study planner
 │  ├─ styles.css           structural responsive styles, KaTeX styling
 │  ├─ terminal.css         Terminal Industries-inspired visual system
 │  ├─ fonts/               self-hosted Inter Tight, Geist Mono + licences
 │  └─ vendor/three/        locally vendored Three.js module for 3D presets
-├─ seed/demo-notebook.json hand-authored sample notebook for offline marking
-├─ tests/                 24 node:test checks + synthetic fixtures
+├─ seed/demo-notebook.json hand-authored sample notebook + 10-card sample deck
+├─ tests/                 28 node:test checks + synthetic fixtures
 ├─ docs/screenshots/       screenshots from the working local app
 ├─ .env.example
 └─ package.json
@@ -201,8 +215,11 @@ Dependencies are deliberately direct: `pdf-parse`, `pdfjs-dist`, `@napi-rs/canva
 | GET | `/api/health` | app and AI-connection state |
 | GET | `/api/notebooks` | library summaries |
 | POST | `/api/notebooks` | multipart upload: `title`, `subject`, up to five `files` |
-| GET | `/api/notebooks/:id` | notebook view: files, sources, brief, exam summaries |
+| GET | `/api/notebooks/:id` | notebook view: files, sources, brief, exam summaries, flashcards, topic marks |
 | POST | `/api/notebooks/:id/brief` | generate/replace the cited brief |
+| POST | `/api/notebooks/:id/plan` | set exam date + daily minutes, then the planner rebuilds client-side |
+| POST | `/api/notebooks/:id/flashcards` | generate a cited flashcard deck (replaces the current deck) |
+| POST | `/api/notebooks/:id/flashcards/:cardId/review` | rate a card `again` or `got`; persists its due date |
 | POST | `/api/notebooks/:id/exams` | generate a fresh exam (`questionCount`, `durationMinutes`) |
 | GET | `/api/notebooks/:id/exams/:examId` | sanitized exam view (no answer key) |
 | POST | `/api/notebooks/:id/exams/:examId/grade` | submit answers, mark, save attempt |
@@ -220,7 +237,7 @@ Run:
 pnpm test
 ```
 
-The last run: **24 tests passed, 0 failed** (Node 24.22.3). They cover:
+The last run: **28 tests passed, 0 failed** (Node 24.22.3). They cover:
 
 - deterministic MCQ and numeric grading, tolerance handling, blank answers, weighted marks and total/percentage arithmetic;
 - rubric-marker invocation, partial credit and blank-written-answer behaviour;
@@ -228,6 +245,8 @@ The last run: **24 tests passed, 0 failed** (Node 24.22.3). They cover:
 - Azure config/URL shape and source-digest truncation;
 - brief/exam schema validation, flow/compare/plot/3D visual specs and citations, numeric bounds and preset slots, type quotas, duplicate prompts, self-contained-prompt rejection and marks assignment;
 - the deterministic fallback visual, plus the LangGraph visual router's repair path and fallback from a failing 3D route using an injected fake model;
+- the deterministic study planner (exam-day inclusion, two-block minutes, weak-topic priority, high-score exclusion and the 30-day cap);
+- flashcard validation, the sample deck, due counts and the `again` / `got` interval schedule;
 - local notebook persistence and the sample's internal citation consistency.
 
 Manual/integration checks against the running app:
@@ -245,6 +264,8 @@ Manual/integration checks against the running app:
 - Design pass: the Terminal-style home, sources, brief, visual-note panel, exam player and result screens were reviewed at 1440 px. Home, sources, brief, exams and exam player had zero horizontal overflow at 320, 390, 768, 1024, 1440, 1920 and 2560 px; the result page was checked at 1440 and 390 px. Header CTA navigation and the mobile header layout were exercised in the browser.
 - Visual router, live: on a synthetic atom notebook, gpt-5.4-mini's route chose `scene3d` / `atom`; the first JSON passed validation and rendered with five cited labels in about 8.5 s. On synthetic paired numeric notes it chose `plot` / `line`; the result had two series, twelve points and valid citations in about 7.2 s. A separate numeric notebook legitimately routed to `compare`, showing the router is choosing from content rather than defaulting to one pretty type.
 - Visual renderer QA: a handcrafted bar plot, line plot and all four 3D presets rendered in Chrome without console errors or horizontal page overflow; the 3D stage handled drag and keyboard rotation (the test marker moved), and the mobile previews of plot and atom were checked at 390 px. The 3D builder uses only validated slots and the three.js module is served locally.
+- Study calendar QA: on the sample, changing exam date to 31 Dec and daily time to 45 minutes returned 200 and the UI rebuilt an 8-day plan ending on the exam day. After marking the sample 13/14, the topic aggregator identified **Conditional direction** at 0% as the focus, while 100%-scoring topics were not labelled weak. The plan was checked at 320–2560 px with zero horizontal page overflow.
+- Flashcards QA: the live model generated a 10-card cited deck for the sample in about 4.2 s. In the browser, **Show answer** revealed the answer and rating buttons; **Got it** persisted a 1-day interval and advanced to the next due card; **Again** persisted a 10-minute interval and advanced. All widths 320–2560 px had zero horizontal page overflow and no console errors.
 - Without credentials: health shows `enabled:false`, the header says Preview mode, generation is disabled in the UI, API generation returns 503, and the sample exam remains startable.
 
 This is a functional prototype evaluation, not a learning-outcome study. No claims are made about retention gains.
@@ -254,7 +275,7 @@ This is a functional prototype evaluation, not a learning-outcome study. No clai
 These were considered in [the plan](../DIRECTION_PLAN.md) and left out of the approved first build:
 
 - OCR for scanned PDFs or photographed notes (text-based PDFs, PPTX, DOCX and text only);
-- generated interactive 2D widgets, drag-to-match questions, flashcards, spaced repetition or a study calendar;
+- generated interactive 2D widgets or drag-to-match questions; the study calendar is deterministic rather than an adaptive AI coach, and does not sync to an external calendar or send reminders;
 - AI-generated bitmap illustrations or arbitrary generated SVG/HTML/JS. Visual notes are limited to validated flow, compare, plot and scene3d specs; 3D uses fixed preset scene builders, not model-written Three.js code;
 - audio/podcast, voice quiz, animated whiteboard or video;
 - Arbitrary 3D mini-apps, Python/Blender simulation sandboxes, physics simulations or arbitrary code execution beyond the four preset 3D study models;

@@ -62,7 +62,9 @@
           "For two complementary hypotheses, the evidence probability is P(E | H)P(H) + P(E | not-H)P(not-H)."
         ],
         "formula": "P(H \\mid E) = \\frac{P(E \\mid H)\\,P(H)}{P(E)}",
-        "sourceIds": ["s1"]
+        "sourceIds": [
+          "s1"
+        ]
       },
       {
         "heading": "A positive test is not a 90% diagnosis",
@@ -74,7 +76,9 @@
           "Positive predictive value = 9 / (9 + 99) = 1/12 ≈ 8.3%."
         ],
         "formula": "P(H \\mid +) = \\frac{9}{9+99} \\approx 8.3\\%",
-        "sourceIds": ["s2"]
+        "sourceIds": [
+          "s2"
+        ]
       },
       {
         "heading": "Base rates and the direction of a conditional",
@@ -86,39 +90,55 @@
           "The test itself need not improve: a higher base rate makes a positive result more informative."
         ],
         "formula": null,
-        "sourceIds": ["s3"]
+        "sourceIds": [
+          "s3"
+        ]
       }
     ],
     "keyTerms": [
       {
         "term": "Prior",
         "definition": "P(H), the probability of a hypothesis before seeing the new evidence.",
-        "sourceIds": ["s1"]
+        "sourceIds": [
+          "s1"
+        ]
       },
       {
         "term": "Likelihood",
         "definition": "P(E | H), the probability of the evidence if the hypothesis is true.",
-        "sourceIds": ["s1"]
+        "sourceIds": [
+          "s1"
+        ]
       },
       {
         "term": "Posterior",
         "definition": "P(H | E), the updated probability of the hypothesis after seeing the evidence.",
-        "sourceIds": ["s1"]
+        "sourceIds": [
+          "s1"
+        ]
       },
       {
         "term": "Sensitivity",
         "definition": "P(test positive | disease), the share of diseased people the test detects.",
-        "sourceIds": ["s2", "s3"]
+        "sourceIds": [
+          "s2",
+          "s3"
+        ]
       },
       {
         "term": "Specificity",
         "definition": "P(test negative | no disease), the share of healthy people the test clears.",
-        "sourceIds": ["s2"]
+        "sourceIds": [
+          "s2"
+        ]
       },
       {
         "term": "Positive predictive value",
         "definition": "P(disease | test positive), the share of positive tests that are true positives.",
-        "sourceIds": ["s2", "s3"]
+        "sourceIds": [
+          "s2",
+          "s3"
+        ]
       }
     ],
     "diagram": {
@@ -130,22 +150,30 @@
         {
           "label": "Prior",
           "detail": "P(H): the probability of the hypothesis before seeing the evidence.",
-          "sourceIds": ["s1"]
+          "sourceIds": [
+            "s1"
+          ]
         },
         {
           "label": "Evidence arrives",
           "detail": "E is observed. In the screening example, this is a positive test result.",
-          "sourceIds": ["s2"]
+          "sourceIds": [
+            "s2"
+          ]
         },
         {
           "label": "Likelihood",
           "detail": "P(E | H): how well the hypothesis predicts that evidence.",
-          "sourceIds": ["s1"]
+          "sourceIds": [
+            "s1"
+          ]
         },
         {
           "label": "Posterior",
           "detail": "P(H | E): the prior and likelihood combine into the updated probability.",
-          "sourceIds": ["s1"]
+          "sourceIds": [
+            "s1"
+          ]
         }
       ]
     },
@@ -169,10 +197,17 @@
           "topic": "Bayes' rule",
           "marks": 1,
           "prompt": "Which term names P(H | E), the updated probability of a hypothesis after seeing evidence?",
-          "options": ["Prior", "Likelihood", "Posterior", "Marginal probability of the evidence"],
+          "options": [
+            "Prior",
+            "Likelihood",
+            "Posterior",
+            "Marginal probability of the evidence"
+          ],
           "answerIndex": 2,
           "explanation": "The posterior P(H | E) is the updated probability after E is observed. The prior is P(H), and the likelihood is P(E | H).",
-          "sourceIds": ["s1"]
+          "sourceIds": [
+            "s1"
+          ]
         },
         {
           "id": "q2",
@@ -188,7 +223,9 @@
           ],
           "answerIndex": 0,
           "explanation": "Sensitivity is the probability of a positive test among people who have the disease: P(test positive | disease).",
-          "sourceIds": ["s2"]
+          "sourceIds": [
+            "s2"
+          ]
         },
         {
           "id": "q3",
@@ -204,7 +241,9 @@
           ],
           "answerIndex": 1,
           "explanation": "At 1% prevalence there are 9 true positives and 99 false positives among 1,000 people. The healthy group is much larger, so its 10% false-positive rate produces more positive results.",
-          "sourceIds": ["s2"]
+          "sourceIds": [
+            "s2"
+          ]
         },
         {
           "id": "q4",
@@ -212,10 +251,17 @@
           "topic": "Base rates",
           "marks": 1,
           "prompt": "If prevalence rises from 1% to 10% while sensitivity and specificity stay the same, what happens to the positive predictive value?",
-          "options": ["It decreases.", "It stays the same.", "It increases.", "It becomes zero."],
+          "options": [
+            "It decreases.",
+            "It stays the same.",
+            "It increases.",
+            "It becomes zero."
+          ],
           "answerIndex": 2,
           "explanation": "With 10% prevalence there are 90 true positives and 90 false positives, so PPV is 50% rather than about 8.3%. A higher base rate makes a positive test more informative.",
-          "sourceIds": ["s3"]
+          "sourceIds": [
+            "s3"
+          ]
         },
         {
           "id": "q5",
@@ -231,7 +277,9 @@
           ],
           "answerIndex": 1,
           "explanation": "Total probability adds the two disjoint branches that produce a positive test: disease and positive, plus no disease and positive.",
-          "sourceIds": ["s3"]
+          "sourceIds": [
+            "s3"
+          ]
         },
         {
           "id": "q6",
@@ -247,7 +295,9 @@
           ],
           "answerIndex": 1,
           "explanation": "Sensitivity conditions on disease: P(+ | D). Positive predictive value conditions on a positive test: P(D | +). Reversing the conditional changes the meaning.",
-          "sourceIds": ["s3"]
+          "sourceIds": [
+            "s3"
+          ]
         },
         {
           "id": "q7",
@@ -259,7 +309,9 @@
           "tolerance": 0.01,
           "unit": "people",
           "explanation": "1% of 1,000 is 10 people with the disease. With 90% sensitivity, 0.9 × 10 = 9 of them test positive.",
-          "sourceIds": ["s2"]
+          "sourceIds": [
+            "s2"
+          ]
         },
         {
           "id": "q8",
@@ -271,7 +323,9 @@
           "tolerance": 0.01,
           "unit": "people",
           "explanation": "There are 990 people without the disease. With 90% specificity, 10% of them test positive falsely: 0.10 × 990 = 99.",
-          "sourceIds": ["s2"]
+          "sourceIds": [
+            "s2"
+          ]
         },
         {
           "id": "q9",
@@ -283,7 +337,9 @@
           "tolerance": 0.1,
           "unit": "%",
           "explanation": "9 / 108 = 1/12 ≈ 0.0833, which is about 8.3%.",
-          "sourceIds": ["s2"]
+          "sourceIds": [
+            "s2"
+          ]
         },
         {
           "id": "q10",
@@ -295,10 +351,176 @@
           "tolerance": 0.1,
           "unit": "%",
           "explanation": "100 people have the disease: 90 test positive. Of the 900 healthy people, 90 test positive falsely. PPV = 90 / (90 + 90) = 50%.",
-          "sourceIds": ["s3"]
+          "sourceIds": [
+            "s3"
+          ]
         }
       ],
       "attempts": []
     }
-  ]
+  ],
+  "flashcards": {
+    "generatedAt": "2026-12-23T12:00:00.000Z",
+    "model": "hand-authored sample",
+    "coverage": {
+      "truncated": false,
+      "includedSourceIds": [
+        "s1",
+        "s2",
+        "s3"
+      ],
+      "totalSourceCount": 3
+    },
+    "cards": [
+      {
+        "id": "c1",
+        "front": "What does Bayes' theorem let you update, and from what two inputs?",
+        "back": "It updates a prior probability P(H) after seeing evidence E. The inputs are the prior P(H) and the likelihood P(E | H); the result is the posterior P(H | E).",
+        "hint": "Think prior + evidence → posterior.",
+        "topic": "Bayes' rule",
+        "sourceIds": [
+          "s1"
+        ],
+        "dueAt": "2026-12-23T12:00:00.000Z",
+        "intervalDays": 0,
+        "reps": 0,
+        "lapses": 0,
+        "lastReviewedAt": null
+      },
+      {
+        "id": "c2",
+        "front": "In Bayes' theorem, what do the prior and posterior mean?",
+        "back": "The prior P(H) is the probability of the hypothesis before seeing the evidence. The posterior P(H | E) is the updated probability after seeing it.",
+        "topic": "Bayes' rule",
+        "sourceIds": [
+          "s1"
+        ],
+        "dueAt": "2026-12-23T12:00:00.000Z",
+        "intervalDays": 0,
+        "reps": 0,
+        "lapses": 0,
+        "lastReviewedAt": null
+      },
+      {
+        "id": "c3",
+        "front": "What does the likelihood P(E | H) measure?",
+        "back": "It measures how probable the evidence E is if hypothesis H is true.",
+        "topic": "Likelihood",
+        "sourceIds": [
+          "s1"
+        ],
+        "dueAt": "2026-12-23T12:00:00.000Z",
+        "intervalDays": 0,
+        "reps": 0,
+        "lapses": 0,
+        "lastReviewedAt": null
+      },
+      {
+        "id": "c4",
+        "front": "How do you compute P(E) for a binary hypothesis H and its complement not-H?",
+        "back": "Use the law of total probability: P(E) = P(E | H)P(H) + P(E | not-H)P(not-H).",
+        "hint": "Add the two disjoint branches that produce E.",
+        "topic": "Total probability",
+        "sourceIds": [
+          "s1",
+          "s3"
+        ],
+        "dueAt": "2026-12-23T12:00:00.000Z",
+        "intervalDays": 0,
+        "reps": 0,
+        "lapses": 0,
+        "lastReviewedAt": null
+      },
+      {
+        "id": "c5",
+        "front": "In the screening example, why are there 108 positive tests out of 1,000 people?",
+        "back": "There are 9 true positives among the 10 people with the disease and 99 false positives among the 990 people without it: 9 + 99 = 108.",
+        "topic": "Screening example",
+        "sourceIds": [
+          "s2"
+        ],
+        "dueAt": "2026-12-23T12:00:00.000Z",
+        "intervalDays": 0,
+        "reps": 0,
+        "lapses": 0,
+        "lastReviewedAt": null
+      },
+      {
+        "id": "c6",
+        "front": "In the 1% prevalence example, what is the positive predictive value and what does it mean?",
+        "back": "PPV = 9 / 108 = 1/12 ≈ 8.3%. It is the probability of having the disease given a positive test result.",
+        "topic": "Positive predictive value",
+        "sourceIds": [
+          "s2",
+          "s3"
+        ],
+        "dueAt": "2026-12-23T12:00:00.000Z",
+        "intervalDays": 0,
+        "reps": 0,
+        "lapses": 0,
+        "lastReviewedAt": null
+      },
+      {
+        "id": "c7",
+        "front": "Why is a positive test result not a 90% chance of disease when prevalence is 1%?",
+        "back": "Sensitivity is 90%, but most people in the population do not have the disease. The 990 healthy people produce 99 false positives, so only 9 of the 108 positive tests are true positives.",
+        "hint": "Compare the sizes of the two groups before the test.",
+        "topic": "Base rates",
+        "sourceIds": [
+          "s2",
+          "s3"
+        ],
+        "dueAt": "2026-12-23T12:00:00.000Z",
+        "intervalDays": 0,
+        "reps": 0,
+        "lapses": 0,
+        "lastReviewedAt": null
+      },
+      {
+        "id": "c8",
+        "front": "What is the difference between sensitivity and positive predictive value?",
+        "back": "Sensitivity is P(positive | disease): how often the test detects disease in people who have it. PPV is P(disease | positive): how often a positive result indicates disease. PPV also depends on prevalence.",
+        "topic": "Sensitivity vs PPV",
+        "sourceIds": [
+          "s2",
+          "s3"
+        ],
+        "dueAt": "2026-12-23T12:00:00.000Z",
+        "intervalDays": 0,
+        "reps": 0,
+        "lapses": 0,
+        "lastReviewedAt": null
+      },
+      {
+        "id": "c9",
+        "front": "If prevalence rises from 1% to 10% with the same 90% sensitivity and specificity, what happens to the PPV?",
+        "back": "It rises from about 8.3% to 50%: in 1,000 people there are 90 true positives and 90 false positives, so 90 / 180 = 50%. The test itself has not improved.",
+        "hint": "Recount the people with and without disease at 10%.",
+        "topic": "Base rates",
+        "sourceIds": [
+          "s3"
+        ],
+        "dueAt": "2026-12-23T12:00:00.000Z",
+        "intervalDays": 0,
+        "reps": 0,
+        "lapses": 0,
+        "lastReviewedAt": null
+      },
+      {
+        "id": "c10",
+        "front": "What is the base-rate error in the screening example?",
+        "back": "Ignoring how common the disease is. With low prevalence, many healthy people test positive, so the positive predictive value can be much lower than the test's sensitivity.",
+        "topic": "Base rates",
+        "sourceIds": [
+          "s2",
+          "s3"
+        ],
+        "dueAt": "2026-12-23T12:00:00.000Z",
+        "intervalDays": 0,
+        "reps": 0,
+        "lapses": 0,
+        "lastReviewedAt": null
+      }
+    ]
+  }
 }

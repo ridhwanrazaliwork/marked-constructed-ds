@@ -8,10 +8,12 @@ import { NotebookStore, notebookSummary, emptyNotebook, newId, safeNotebookId, P
 import { extractFile, ExtractionError, MAX_FILE_BYTES, ACCEPTED_EXTENSIONS } from "./lib/extraction.mjs";
 import { parseMultipart, UploadError } from "./lib/multipart.mjs";
 import { markExam, examTotalMarks } from "./lib/grading.mjs";
+import { createFlashcardDeck, flashcardStats, reviewFlashcard } from "./lib/flashcards.mjs";
 import {
   getAiConfig,
   generateBrief,
   generateExam,
+  generateFlashcards,
   gradeShortAnswer,
   AiProviderError
 } from "./lib/ai.mjs";
@@ -234,13 +236,54 @@ function sourcesForView(notebook) {
   }));
 }
 
+function topicPerformance(notebook) {
+  const stats = new Map();
+  for (const exam of notebook.exams || []) {
+    const questions = new Map((exam.questions || []).map((question) => [question.id, question]));
+    for (const attempt of exam.attempts || []) {
+      for (const answer of attempt.answers || []) {
+        const question = questions.get(answer.questionId);
+        if (!question) continue;
+        const topic = String(question.topic || "General").trim() || "General";
+        if (!stats.has(topic)) {
+          stats.set(topic, {
+            topic,
+            marksEarned: 0,
+            marksPossible: 0,
+            answers: 0,
+            correctAnswers: 0
+          });
+        }
+        const entry = stats.get(topic);
+        entry.marksEarned += Number(answer.marksAwarded) || 0;
+        entry.marksPossible += Number(answer.maxMarks) || Number(question.marks) || 0;
+        entry.answers += 1;
+        if (answer.correct) entry.correctAnswers += 1;
+      }
+    }
+  }
+  return [...stats.values()]
+    .map((entry) => ({
+      ...entry,
+      percentage: entry.marksPossible
+        ? Math.round((entry.marksEarned / entry.marksPossible) * 1000) / 10
+        : 0
+    }))
+    .sort(
+      (a, b) =>
+        a.percentage - b.percentage || String(a.topic).localeCompare(String(b.topic))
+    );
+}
+
 function notebookView(notebook) {
   return {
     notebook: notebookSummary(notebook),
     files: notebook.files || [],
     sources: sourcesForView(notebook),
     brief: notebook.brief || null,
-    exams: (notebook.exams || []).map(examSummary)
+    exams: (notebook.exams || []).map(examSummary),
+    flashcards: notebook.flashcards || null,
+    topicStats: topicPerformance(notebook)
   };
 }
 
@@ -359,6 +402,99 @@ async function handleCreateBrief(req, res, id) {
   };
   await store.saveNotebook(notebook);
   sendJson(res, 200, { brief: notebook.brief });
+}
+
+async function handleUpdatePlan(req, res, id) {
+  const notebook = await getNotebookOrThrow(id);
+  const body = await requireJson(req);
+  const examDate = validateExamDate(body.examDate);
+  const dailyMinutes = validateDailyMinutes(body.dailyMinutes);
+  if (!examDate) {
+    const error = new Error("Choose a valid exam date.");
+    error.status = 400;
+    throw error;
+  }
+  const now = new Date();
+  const today = [
+    now.getFullYear(),
+    String(now.getMonth() + 1).padStart(2, "0"),
+    String(now.getDate()).padStart(2, "0")
+  ].join("-");
+  if (examDate < today) {
+    const error = new Error("Choose an exam date today or later.");
+    error.status = 400;
+    throw error;
+  }
+  if (!dailyMinutes) {
+    const error = new Error("Choose daily study time between 5 and 600 minutes.");
+    error.status = 400;
+    throw error;
+  }
+  notebook.examDate = examDate;
+  notebook.dailyMinutes = dailyMinutes;
+  await store.saveNotebook(notebook);
+  sendJson(res, 200, {
+    examDate: notebook.examDate,
+    dailyMinutes: notebook.dailyMinutes,
+    notebook: notebookSummary(notebook)
+  });
+}
+
+async function handleCreateFlashcards(req, res, id) {
+  const config = ensureAiOrThrow();
+  const notebook = await getNotebookOrThrow(id);
+  if (!notebook.sources?.length) {
+    const error = new Error("This notebook has no extracted sources.");
+    error.status = 400;
+    throw error;
+  }
+  const generated = await generateFlashcards(config, {
+    title: notebook.title,
+    subject: notebook.subject,
+    sources: notebook.sources
+  });
+  const coverage = {
+    truncated: Boolean(generated.truncated),
+    includedSourceIds: generated.includedIds || [],
+    totalSourceCount: notebook.sources.length
+  };
+  notebook.flashcards = createFlashcardDeck(generated.cards, {
+    now: new Date(),
+    model: generated.model,
+    coverage
+  });
+  await store.saveNotebook(notebook);
+  sendJson(res, 201, { flashcards: notebook.flashcards, coverage });
+}
+
+async function handleReviewFlashcard(req, res, id, cardId) {
+  const notebook = await getNotebookOrThrow(id);
+  const cards = notebook.flashcards?.cards;
+  if (!Array.isArray(cards) || !cards.length) {
+    const error = new Error("This notebook has no flashcard deck.");
+    error.status = 404;
+    throw error;
+  }
+  const index = cards.findIndex((card) => card.id === cardId);
+  if (index < 0) {
+    const error = new Error("Flashcard not found.");
+    error.status = 404;
+    throw error;
+  }
+  const body = await requireJson(req);
+  let reviewed;
+  try {
+    reviewed = reviewFlashcard(cards[index], body.result, new Date());
+  } catch (error) {
+    error.status = 400;
+    throw error;
+  }
+  cards[index] = reviewed;
+  await store.saveNotebook(notebook);
+  sendJson(res, 200, {
+    card: reviewed,
+    stats: flashcardStats(cards)
+  });
 }
 
 async function handleCreateExam(req, res, id) {
@@ -686,6 +822,23 @@ async function handleApi(req, res, pathname) {
     }
     if (parts.length === 3 && parts[2] === "brief" && method === "POST") {
       await handleCreateBrief(req, res, id);
+      return;
+    }
+    if (parts.length === 3 && parts[2] === "plan" && method === "POST") {
+      await handleUpdatePlan(req, res, id);
+      return;
+    }
+    if (parts.length === 3 && parts[2] === "flashcards" && method === "POST") {
+      await handleCreateFlashcards(req, res, id);
+      return;
+    }
+    if (
+      parts.length === 5 &&
+      parts[2] === "flashcards" &&
+      parts[4] === "review" &&
+      method === "POST"
+    ) {
+      await handleReviewFlashcard(req, res, id, parts[3]);
       return;
     }
     if (parts.length === 3 && parts[2] === "exams" && method === "POST") {

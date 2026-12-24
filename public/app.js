@@ -1,3 +1,5 @@
+import { buildStudyPlan, localDateKey } from "/study-plan.mjs";
+
 const appEl = document.querySelector("#app");
 const aiStatusEl = document.querySelector("#aiStatus");
 const aiStatusText = document.querySelector("#aiStatusText");
@@ -175,6 +177,8 @@ function parseRoute() {
   if (parts.length === 2) return { name: "notebook", id, tab: "sources" };
   if (parts.length === 3 && parts[2] === "brief") return { name: "notebook", id, tab: "brief" };
   if (parts.length === 3 && parts[2] === "exams") return { name: "notebook", id, tab: "exams" };
+  if (parts.length === 3 && parts[2] === "flashcards") return { name: "notebook", id, tab: "cards" };
+  if (parts.length === 3 && parts[2] === "plan") return { name: "notebook", id, tab: "plan" };
   if (parts.length === 4 && parts[2] === "exam") return { name: "exam", id, examId: parts[3] };
   if (parts.length === 5 && parts[2] === "result") {
     return { name: "result", id, examId: parts[3], attemptId: parts[4] };
@@ -185,7 +189,8 @@ function parseRoute() {
 function routePath(route) {
   if (route.name === "home") return "/";
   if (route.name === "notebook") {
-    return `/notebook/${encodeURIComponent(route.id)}${route.tab && route.tab !== "sources" ? `/${route.tab}` : ""}`;
+    const tab = route.tab === "cards" ? "flashcards" : route.tab;
+    return `/notebook/${encodeURIComponent(route.id)}${tab && tab !== "sources" ? `/${tab}` : ""}`;
   }
   if (route.name === "exam") return `/notebook/${encodeURIComponent(route.id)}/exam/${encodeURIComponent(route.examId)}`;
   if (route.name === "result") {
@@ -526,7 +531,7 @@ function renderHome() {
         <h1>Notes in.<br><em>Marks out.</em></h1>
         <p class="hero-lead">
           Upload notes, slides or past papers. Get a cited study brief, a visual
-          explainer, then sit a marked mock exam built only from your sources.
+          explainer and flashcards, then sit a marked mock exam built only from your sources.
         </p>
         <ul class="hero-points">
           <li><span>01</span>Upload your notes</li>
@@ -1901,6 +1906,236 @@ function examsTabTemplate(data) {
   `;
 }
 
+const PLAN_TARGET_LABEL = {
+  brief: "Open brief",
+  exams: "Open exams",
+  cards: "Open flashcards"
+};
+
+function planTargetHref(notebookId, target) {
+  if (target === "cards") return `#/notebook/${encodeURIComponent(notebookId)}/cards`;
+  if (target === "exams") return `#/notebook/${encodeURIComponent(notebookId)}/exams`;
+  return `#/notebook/${encodeURIComponent(notebookId)}/brief`;
+}
+
+function planDayTemplate(notebookId, day) {
+  return `
+    <article class="plan-day ${day.isExam ? "is-exam" : ""} ${day.relative === "Today" ? "is-today" : ""}">
+      <header class="plan-day-head">
+        <div>
+          <time datetime="${esc(day.date)}">${esc(day.label)}</time>
+          <span class="plan-phase">${esc(day.phase)}</span>
+        </div>
+        <span class="plan-total">${day.totalMinutes} min</span>
+      </header>
+      ${day.relative ? `<p class="plan-relative">${esc(day.relative)}</p>` : ""}
+      <ul class="plan-sessions">
+        ${day.sessions
+          .map(
+            (session) => `
+              <li class="plan-session session-${esc(session.kind)}">
+                <span class="plan-session-kind">${esc(session.kind === "flashcards" || session.kind === "recall" ? "Recall" : session.kind === "learn" ? "Study" : session.kind === "exam" ? "Exam" : session.kind === "review" ? "Review" : "Practice")} · ${session.minutes} min</span>
+                <h4>${esc(session.title)}</h4>
+                <p>${esc(session.detail)}</p>
+                <a class="plan-session-link" href="${planTargetHref(notebookId, session.target)}">${PLAN_TARGET_LABEL[session.target] || "Open"} <span aria-hidden="true">↗</span></a>
+              </li>
+            `
+          )
+          .join("")}
+      </ul>
+    </article>
+  `;
+}
+
+function studyPlanTabTemplate(data) {
+  const notebook = data.notebook;
+  const plan = buildStudyPlan({
+    today: localDateKey(),
+    examDate: notebook.examDate,
+    dailyMinutes: notebook.dailyMinutes,
+    sections: (data.brief?.sections || []).map((section) => section.heading),
+    topicStats: data.topicStats || [],
+    flashcards: data.flashcards,
+    examCount: (data.exams || []).length
+  });
+  const hasPlan = plan.status === "ready";
+  return `
+    <div class="tab-head">
+      <div>
+        <p class="kicker">Study calendar · deterministic plan</p>
+        <h2>A plan you can follow.</h2>
+        <p class="lede">Built from your exam date, the time you actually have, the brief, your marked topics and the cards due today. It updates when you change the inputs.</p>
+      </div>
+    </div>
+
+    <form id="studyPlanForm" class="plan-setup">
+      <div class="plan-setup-copy">
+        <p class="kicker">Plan inputs</p>
+        <p>No model call. Change these two values and the calendar is rebuilt immediately.</p>
+      </div>
+      <div class="plan-setup-fields">
+        <label class="field">
+          <span>Exam date</span>
+          <input id="planExamDate" type="date" value="${esc(notebook.examDate || "")}" min="${esc(localDateKey())}" required />
+        </label>
+        <label class="field">
+          <span>Minutes per day</span>
+          <input id="planDailyMinutes" type="number" min="5" max="600" step="5" value="${esc(notebook.dailyMinutes || 30)}" required />
+        </label>
+        <button class="btn btn-primary" type="submit">${hasPlan ? "Update plan" : "Build my plan"} <span aria-hidden="true">→</span></button>
+      </div>
+    </form>
+
+    ${
+      !hasPlan
+        ? `<div class="plan-empty">
+            <p class="kicker">Your calendar</p>
+            <h3>${plan.status === "past-exam" ? "That date has passed." : "Set an exam date and a daily budget."}</h3>
+            <p>${esc(plan.message || "Marked will turn those two inputs into a day-by-day study plan.")}</p>
+          </div>`
+        : `
+          <div class="plan-summary" aria-label="Study plan summary">
+            <div>
+              <span class="kicker">Exam date</span>
+              <strong>${esc(formatDate(notebook.examDate))}</strong>
+              <small>${plan.examInDays === 0 ? "Today" : `${plan.examInDays} ${plural(plan.examInDays, "day")} from today`}</small>
+            </div>
+            <div>
+              <span class="kicker">Daily time</span>
+              <strong>${plan.dailyMinutes}<small> min</small></strong>
+              <small>${plan.shownDays} ${plural(plan.shownDays, "day")} shown${plan.coversAllDays ? " · including exam day" : ""}</small>
+            </div>
+            <div>
+              <span class="kicker">Next focus</span>
+              <strong>${esc(plan.focus || "Build your first mock")}</strong>
+              <small>${plan.targetType === "weak topic" ? "Lowest marked topic first" : plan.targetType === "brief section" ? "First brief section" : plan.targetType === "strong topic" ? "Mixed practice across marked topics" : "Take a short mock to find gaps"}</small>
+            </div>
+          </div>
+          ${plan.coversAllDays ? "" : `<p class="inline-note">Showing the next ${plan.shownDays} days. The exam is ${plan.examInDays} days away — come back any day for the next stretch.</p>`}
+          <div class="plan-grid" aria-label="Day by day study plan">
+            ${plan.days.map((day) => planDayTemplate(notebook.id, day)).join("")}
+          </div>
+          <p class="plan-footnote">Revision is evidence-led: marked topics shape the practice blocks; flashcards are scheduled separately. ${plan.flashcardCount ? `${plan.flashcardCount} cards in this notebook.` : "Generate a flashcard deck to add quick recall sessions."}</p>
+        `
+    }
+  `;
+}
+
+function flashcardNextIntervalDays(card) {
+  const previous = Math.max(0, Number(card?.intervalDays) || 0);
+  return previous <= 0 ? 1 : previous === 1 ? 3 : Math.min(90, Math.max(previous + 1, Math.round(previous * 2.2)));
+}
+
+function flashcardFutureDue(card) {
+  const due = Date.parse(card?.dueAt || "");
+  return Number.isFinite(due) && due > Date.now();
+}
+
+function flashcardReviewTemplate(card) {
+  const interval = flashcardNextIntervalDays(card);
+  return `
+    <article class="flash-review" data-card-id="${esc(card.id)}">
+      <header class="flash-review-head">
+        <span class="kicker">Due now</span>
+        <div class="flash-review-tags">
+          ${card.topic ? `<span class="tag">${esc(card.topic)}</span>` : ""}
+          ${card.reps ? `<span class="flash-reps">Seen ${card.reps}×</span>` : ""}
+        </div>
+      </header>
+      <p class="flash-question">${esc(card.front)}</p>
+      ${card.hint ? `<p class="flash-hint">Hint · ${esc(card.hint)}</p>` : ""}
+      <button class="btn btn-primary btn-large flash-show" type="button" data-flash-show aria-expanded="false">Show answer <span aria-hidden="true">↓</span></button>
+      <div class="flash-answer" hidden>
+        <span class="kicker">Answer</span>
+        <p>${esc(card.back)}</p>
+      </div>
+      <div class="flash-actions" data-flash-actions hidden>
+        <button class="btn btn-outline" type="button" data-flash-result="again">Again <span>· in 10 min</span></button>
+        <button class="btn btn-primary" type="button" data-flash-result="got">Got it <span>· in ${interval} ${plural(interval, "day")}</span></button>
+      </div>
+      <p class="flash-review-note">Recall first. Then mark yourself honestly: “Again” returns in 10 minutes; “Got it” moves to the next interval.</p>
+    </article>
+  `;
+}
+
+function flashcardsTabTemplate(data) {
+  const deck = data.flashcards;
+  const cards = Array.isArray(deck?.cards) ? deck.cards : [];
+  const offline = !aiEnabled();
+  const header = `
+    <div class="tab-head">
+      <div>
+        <p class="kicker">Flashcards · retrieval practice</p>
+        <h2>Recall before you reread.</h2>
+        <p class="lede">Short, source-grounded cards. Each answer carries its citation and your review state stays in this notebook.</p>
+      </div>
+    </div>
+  `;
+  if (!cards.length) {
+    return `${header}
+      <div class="generate-panel flash-generate-panel">
+        <div class="generate-icon" aria-hidden="true">↻</div>
+        <p class="kicker">Step 2 · Build your deck</p>
+        <h2>Make the ideas stick.</h2>
+        <p class="generate-copy">Marked will write a compact deck from these notes. Cards can include a hint, a topic and the passage behind every answer.</p>
+        <button class="btn btn-primary btn-large" type="button" data-action="generate-flashcards" data-label="Generate flashcards" ${offline ? "disabled" : ""}>
+          Generate flashcards <span aria-hidden="true">→</span>
+        </button>
+        ${offline ? `<p class="inline-note">${esc(aiOffMessage())}</p>` : `<p class="inline-note">Uses ${esc(aiModelLabel())} · usually a few seconds.</p>`}
+      </div>
+    `;
+  }
+  const now = Date.now();
+  const due = cards
+    .filter((card) => {
+      const value = Date.parse(card.dueAt || "");
+      return !Number.isFinite(value) || value <= now;
+    })
+    .toSorted((a, b) => Date.parse(a.dueAt || 0) - Date.parse(b.dueAt || 0));
+  const nextDue = cards
+    .filter(flashcardFutureDue)
+    .toSorted((a, b) => Date.parse(a.dueAt) - Date.parse(b.dueAt))[0];
+  return `${header}
+    <div class="flash-toolbar">
+      <div class="flash-stats">
+        <div><span class="kicker">Deck</span><strong>${cards.length}</strong><small>cards</small></div>
+        <div><span class="kicker">Due now</span><strong>${due.length}</strong><small>${due.length ? "ready to recall" : "nothing due"}</small></div>
+        <div><span class="kicker">Next due</span><strong class="flash-next-due">${nextDue ? esc(formatDateTime(nextDue.dueAt)) : "—"}</strong><small>${due.length ? "after this queue" : "come back later"}</small></div>
+      </div>
+      <button class="btn btn-outline btn-small" type="button" data-action="generate-flashcards" data-label="Generate flashcards" ${offline ? "disabled" : ""}>Generate new deck</button>
+    </div>
+    ${offline ? `<p class="inline-note">${esc(aiOffMessage())}</p>` : `<p class="inline-note">Uses ${esc(aiModelLabel())} when generating. Reviewing a saved deck works offline.</p>`}
+    ${
+      due.length
+        ? flashcardReviewTemplate(due[0])
+        : `<div class="flash-done">
+            <p class="kicker">Caught up</p>
+            <h3>Nothing is due right now.</h3>
+            <p>${nextDue ? `The next card is due ${esc(formatDateTime(nextDue.dueAt))}.` : "Review your deck below, or generate a fresh one."}</p>
+          </div>`
+    }
+    <details class="flash-deck-browser">
+      <summary>Browse all ${cards.length} cards</summary>
+      <ol class="flash-deck-list">
+        ${cards
+          .map(
+            (card) => `
+              <li>
+                <details class="flash-deck-card">
+                  <summary><span>${esc(card.front)}</span>${card.topic ? `<small>${esc(card.topic)}</small>` : ""}</summary>
+                  <p>${esc(card.back)}</p>
+                  <span class="citations">${citationChips(card.sourceIds)}</span>
+                </details>
+              </li>
+            `
+          )
+          .join("")}
+      </ol>
+    </details>
+    <p class="plan-footnote">Review state is stored locally: Again returns a card in 10 minutes; Got it uses a 1-day → 3-day → longer schedule. A new deck resets the schedule.</p>
+  `;
+}
+
 function renderNotebook(data, tab) {
   cleanupVisual3d();
   const nb = data.notebook;
@@ -1908,10 +2143,20 @@ function renderNotebook(data, tab) {
   const tabs = [
     { key: "sources", label: "Sources", href: `#/notebook/${encodeURIComponent(nb.id)}` },
     { key: "brief", label: "Study brief", href: `#/notebook/${encodeURIComponent(nb.id)}/brief` },
-    { key: "exams", label: "Mock exams", href: `#/notebook/${encodeURIComponent(nb.id)}/exams` }
+    { key: "cards", label: "Flashcards", href: `#/notebook/${encodeURIComponent(nb.id)}/flashcards` },
+    { key: "exams", label: "Mock exams", href: `#/notebook/${encodeURIComponent(nb.id)}/exams` },
+    { key: "plan", label: "Study plan", href: `#/notebook/${encodeURIComponent(nb.id)}/plan` }
   ];
   const body =
-    tab === "brief" ? briefTabTemplate(data) : tab === "exams" ? examsTabTemplate(data) : sourcesTabTemplate(data);
+    tab === "brief"
+      ? briefTabTemplate(data)
+      : tab === "exams"
+        ? examsTabTemplate(data)
+        : tab === "cards"
+          ? flashcardsTabTemplate(data)
+          : tab === "plan"
+            ? studyPlanTabTemplate(data)
+            : sourcesTabTemplate(data);
   const metaParts = [
     `${nb.sourceCount} ${plural(nb.sourceCount, "source")}`,
     `${nb.unitCount} ${plural(nb.unitCount, "section")} extracted`,
@@ -1946,13 +2191,13 @@ function renderNotebook(data, tab) {
           .map(
             (item) => `
               <a class="notebook-tab ${item.key === tab ? "is-active" : ""}" href="${item.href}" ${item.key === tab ? 'aria-current="page"' : ""}>
-                ${esc(item.label)}${item.key === "brief" && data.brief ? `<span class="tab-mark" aria-label="ready">✓</span>` : ""}${item.key === "exams" && data.exams.length ? `<span class="tab-count">${data.exams.length}</span>` : ""}
+                ${esc(item.label)}${item.key === "brief" && data.brief ? `<span class="tab-mark" aria-label="ready">✓</span>` : ""}${item.key === "exams" && data.exams.length ? `<span class="tab-count">${data.exams.length}</span>` : ""}${item.key === "cards" && data.flashcards?.cards?.length ? `<span class="tab-count">${data.flashcards.cards.length}</span>` : ""}
               </a>
             `
           )
           .join("")}
       </nav>
-      ${nb.isDemo ? `<div class="notice notice-info">This is a small sample notebook. Its brief and exam are included so you can try the complete flow without an API key.</div>` : ""}
+      ${nb.isDemo ? `<div class="notice notice-info">This is a small sample notebook. Its brief, flashcards and exam are included so you can try the complete flow without an API key.</div>` : ""}
       <div class="notice notice-error" id="notebookError" role="alert" hidden></div>
       <div class="notebook-body">${body}</div>
     </section>
@@ -2023,6 +2268,115 @@ function bindNotebook(data, tab) {
     });
   });
 
+  appEl.querySelectorAll("[data-action='generate-flashcards']").forEach((button) => {
+    button.addEventListener("click", async () => {
+      if (button.disabled) return;
+      hideNotebookError();
+      const label = button.dataset.label || "Generate flashcards";
+      if (
+        data.flashcards?.cards?.length &&
+        !window.confirm("Generate a new flashcard deck? This replaces the current deck and resets its review schedule.")
+      )
+        return;
+      setButtonBusy(button, "Writing your deck…");
+      try {
+        await api(`/api/notebooks/${encodeURIComponent(id)}/flashcards`, {
+          method: "POST",
+          headers: JSON_HEADERS,
+          body: "{}"
+        });
+        if (seq !== state.seq) return;
+        await loadNotebookIntoView(id, "cards");
+        window.scrollTo({ top: 0, behavior: "instant" });
+      } catch (error) {
+        if (seq !== state.seq) return;
+        showNotebookError(error.message || "The flashcard deck could not be generated.");
+        resetButton(button, label);
+      }
+    });
+  });
+
+  appEl.querySelector("[data-flash-show]")?.addEventListener("click", (event) => {
+    const button = event.currentTarget;
+    const review = button.closest(".flash-review");
+    const answer = review?.querySelector(".flash-answer");
+    const actions = review?.querySelector("[data-flash-actions]");
+    if (!review || !answer || !actions) return;
+    button.setAttribute("aria-expanded", "true");
+    button.hidden = true;
+    answer.hidden = false;
+    actions.hidden = false;
+    actions.querySelector("[data-flash-result='got']")?.focus();
+  });
+
+  appEl.querySelectorAll("[data-flash-result]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      if (button.disabled) return;
+      hideNotebookError();
+      const review = button.closest(".flash-review");
+      const cardId = review?.dataset.cardId;
+      if (!cardId) return;
+      const result = button.dataset.flashResult;
+      const actionButtons = [...(review?.querySelectorAll("[data-flash-result]") || [])];
+      const labels = actionButtons.map((item) => item.innerHTML);
+      actionButtons.forEach((item) => (item.disabled = true));
+      setButtonBusy(button, "Saving…");
+      try {
+        const response = await api(
+          `/api/notebooks/${encodeURIComponent(id)}/flashcards/${encodeURIComponent(cardId)}/review`,
+          {
+            method: "POST",
+            headers: JSON_HEADERS,
+            body: JSON.stringify({ result })
+          }
+        );
+        if (seq !== state.seq) return;
+        showToast(
+          result === "again"
+            ? "We'll bring this card back in 10 minutes."
+            : `Next review ${formatDateTime(response.card.dueAt)}.`
+        );
+        await loadNotebookIntoView(id, "cards");
+      } catch (error) {
+        if (seq !== state.seq) return;
+        actionButtons.forEach((item, index) => {
+          item.disabled = false;
+          item.classList.remove("is-busy");
+          item.innerHTML = labels[index];
+        });
+        showNotebookError(error.message || "This card could not be saved.");
+      }
+    });
+  });
+
+  const planForm = appEl.querySelector("#studyPlanForm");
+  planForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    hideNotebookError();
+    const button = planForm.querySelector("button[type='submit']");
+    const label = button.innerHTML;
+    const examDate = appEl.querySelector("#planExamDate")?.value || "";
+    const dailyMinutes = Number(appEl.querySelector("#planDailyMinutes")?.value || 0);
+    setButtonBusy(button, "Building your plan…");
+    try {
+      await api(`/api/notebooks/${encodeURIComponent(id)}/plan`, {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ examDate, dailyMinutes })
+      });
+      if (seq !== state.seq) return;
+      await loadNotebookIntoView(id, "plan");
+      window.scrollTo({ top: 0, behavior: "instant" });
+      showToast("Study plan updated.");
+    } catch (error) {
+      if (seq !== state.seq) return;
+      button.disabled = false;
+      button.classList.remove("is-busy");
+      button.innerHTML = label;
+      showNotebookError(error.message || "The study plan could not be updated.");
+    }
+  });
+
   const examForm = appEl.querySelector("#createExamForm");
   examForm?.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -2051,7 +2405,7 @@ function bindNotebook(data, tab) {
   });
 
   appEl.querySelector("[data-action='reset-demo']")?.addEventListener("click", async (event) => {
-    if (!window.confirm("Reset the sample notebook? This clears any sample exam attempt and restores its original brief and exam.")) return;
+    if (!window.confirm("Reset the sample notebook? This clears any sample exam attempt and restores its original brief, flashcards and exam.")) return;
     const button = event.currentTarget;
     setButtonBusy(button, "Resetting…");
     try {
@@ -2069,7 +2423,7 @@ function bindNotebook(data, tab) {
   appEl.querySelector("[data-action='delete-notebook']")?.addEventListener("click", async (event) => {
     if (
       !window.confirm(
-        "Delete this notebook and its extracted sources, exams and attempts from this device?"
+        "Delete this notebook and its extracted sources, flashcards, study plan settings, exams and attempts from this device?"
       )
     )
       return;
