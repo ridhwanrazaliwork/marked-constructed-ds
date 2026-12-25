@@ -4,6 +4,20 @@ Target runtime: **4:30–5:00**. ConstructEd 2026 states there is no minimum or 
 
 Use **16:9, 1920×1080** if possible. Record the browser at 1440×900, 100% zoom, bookmarks bar hidden. Keep the cursor visible and leave a short beat after each click.
 
+## Edit style: writing on the left, demo on the right
+
+Use a split-screen tutorial edit in Marked's own visual language. The look-dev frame is [demo-video/layout-preview.png](demo-video/layout-preview.png).
+
+- Left ~35%: dark petrol panel with a small section label, a short bold statement and one supporting line. Keep it to 3–10 words for the headline so it reads in two or three lines.
+- Right ~65%: the actual screen recording in a lightly framed off-white pane. Zoom or crop toward whatever the voiceover is describing; never replace app footage with a fake mock UI.
+- Change the left panel at section boundaries, not on every click. Use hard cuts or a short crossfade.
+- Recommended left-panel copy:
+  - `02 / STUDY BRIEF` — **Every claim points back to a source.**
+  - `03 / VISUAL ROUTER` — **Flow. Chart. Comparison. 3D.**
+  - `04 / MOCK EXAM` — **A mark with the evidence behind it.**
+  - `05 / MISTAKES` — **Turn misses into the next revision block.**
+- Keep motion restrained: simple push-ins, gentle cursor-circle highlights and speed-ups over loading states. No zoom punches or fast transitions.
+
 ## Before recording — preparation
 
 Do these ahead of time so the recording does not contain long AI waits:
