@@ -101,6 +101,15 @@ Notebooks are saved as JSON in `marked/data/notebooks/` by default. For uploaded
 
 To start over, delete `marked/data/notebooks/` and restart; the sample notebook is reseeded on startup. The user interface can reset the sample and delete any upload-created notebook.
 
+## Visual demo inputs
+
+Two small notes files are ready to upload as separate topics to demonstrate the visual router:
+
+- [Study hours vs test scores](demo-inputs/Study%20hours%20vs%20test%20scores.md) — a paired numeric table; tested live with gpt-5.4-mini, the router chose **plot / line** on the first route.
+- [Helium atom structure](demo-inputs/Helium%20atom%20structure.md) — a structural description using the atom preset's parts; tested live, the router chose **scene3d / atom** on the first route.
+
+Upload one as a topic, then open **Study brief → Generate study brief**. The visual router runs on topic notes only; a past paper is not required and does not need to match the topic. The temporary QA topics used for this test were removed after verification.
+
 ## The flow
 
 1. **Upload.** Drag in or browse for notes. A small upload form accepts an optional title and subject. Files are parsed server-side with `pdf-parse`/`pdfjs-dist`, `mammoth`, `JSZip` and a UTF-8 text decoder. A PDF with no text layer (or an uploaded image) is rendered to a PNG and transcribed by the vision model into Markdown, with maths kept as LaTeX; OCR needs the Azure AI connection and is capped at `MARKED_OCR_MAX_PAGES` pages per file (default 30).
