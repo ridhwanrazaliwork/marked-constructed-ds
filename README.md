@@ -103,10 +103,11 @@ To start over, delete `marked/data/notebooks/` and restart; the sample notebook 
 
 ## Visual demo inputs
 
-Two small notes files are ready to upload as separate topics to demonstrate the visual router:
+Three small notes files are ready to upload as separate topics to demonstrate the visual router:
 
 - [Study hours vs test scores](demo-inputs/Study%20hours%20vs%20test%20scores.md) — a paired numeric table; tested live with gpt-5.4-mini, the router chose **plot / line** on the first route.
 - [Helium atom structure](demo-inputs/Helium%20atom%20structure.md) — a structural description using the atom preset's parts; tested live, the router chose **scene3d / atom** on the first route.
+- [Iris flower measurements](demo-inputs/Iris%20flower%20measurements.md) — the Iris rows from pages 9–13 of `Done Read/Machine Learning.pdf`, cleaned into one table; tested live, the router chose **plot / scatter** (after one repair attempt). The full original PDF by itself routed to flow.
 
 Upload one as a topic, then open **Study brief → Generate study brief**. The visual router runs on topic notes only; a past paper is not required and does not need to match the topic. The temporary QA topics used for this test were removed after verification.
 
