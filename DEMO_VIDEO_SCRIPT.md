@@ -4,6 +4,44 @@ Target runtime: **4:30–5:00**. ConstructEd 2026 states there is no minimum or 
 
 Use **16:9, 1920×1080** if possible. Record the browser at 1440×900, 100% zoom, bookmarks bar hidden. Keep the cursor visible and leave a short beat after each click.
 
+## Handoff for Codex / next editor
+
+Repository: `marked/` (branch `main`, clean at commit `16efe4d`). The app runs locally through `start-marked.cmd` at `http://127.0.0.1:4180`.
+
+**Already in the repo**
+
+- This file: full 4:50 script, timestamps, voiceover, screen actions, preparation checklist and feature coverage checklist.
+- `demo-video/layout-preview.png` — approved-looking 1920×1080 reference for the split-screen edit.
+- `demo-video/layout-preview.html` — source for that frame; it uses the real brief screenshot and the app's self-hosted fonts. Re-render with headless Chrome at 1920×1080.
+- `demo-inputs/Iris flower measurements.md` — tested plot input (router chose `plot / scatter`).
+- `demo-inputs/Helium atom structure.md` — tested 3D input (router chose `scene3d / atom`).
+- `demo-inputs/Study hours vs test scores.md` — tested line-chart input (router chose `plot / line`).
+- `docs/screenshots/` — current screenshots of home, library, subject overview, study brief and other screens.
+- `DEMO_VIDEO_SCRIPT.md` references the working features; `SUBMISSION_DRAFT.md` has the product narrative and verified claims.
+
+**Not produced yet — these are the handoff inputs**
+
+- Raw screen recording (`*.mp4`/`*.mkv`). None exists in the repo yet. Prefer one clean 16:9 capture with the mouse cursor, or separate clips per script section. Put it in `demo-video/raw/` when available.
+- Voiceover recording (`*.wav`/`*.mp3`). None exists yet. Record from the Voiceover paragraphs in this file; if not recorded, the editor should ask before substituting TTS.
+- Pain-point opening image. Not generated yet. Use the image prompt in this file and save as `demo-video/pain-point.png` (or another suitable extension).
+- Optional background music. Not provided. Keep it low or omit it.
+
+**Local tools**
+
+- ffmpeg/ffprobe are **not on PATH**. Use:
+  `C:\Users\ridhw\OneDrive\Dokumen\deepseek-harness\default-workspace\.tools\ffmpeg\ffmpeg-master-latest-win64-gpl\bin\ffmpeg.exe`
+  and `ffprobe.exe` in the same folder.
+- Node: `C:\Users\ridhw\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe`.
+- Python with Pillow and numpy (if needed): `C:\Users\ridhw\miniconda3\python.exe`.
+- Headless Chrome was used to render the layout preview. `playwright-core` is already installed in `marked/node_modules`.
+
+**Expected final output**
+
+- `demo-video/marked-demo.mp4` — 1920×1080, H.264 video, AAC audio, 16:9.
+- Follow the split-screen look in `demo-video/layout-preview.png`: dark left copy panel (~35%) and the actual Marked screen capture on the right (~65%). Use the left-panel copy examples in the next section at section boundaries.
+- Use the voiceover timestamps below as the edit spine. Speed up or cut AI wait states; do not fake UI in the right pane.
+- Do not copy footage or graphics from the reference video. Only recreate the left-text / right-demo edit style in Marked's own visual language.
+
 ## Edit style: writing on the left, demo on the right
 
 Use a split-screen tutorial edit in Marked's own visual language. The look-dev frame is [demo-video/layout-preview.png](demo-video/layout-preview.png).
