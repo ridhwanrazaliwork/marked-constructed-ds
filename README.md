@@ -357,6 +357,7 @@ These were considered in [the plan](../DIRECTION_PLAN.md) and left out of the ap
 - Duolingo-style locked learning paths or prerequisite unlocking; the current brief and evidence map are recommended by the user to be enough. Subject-level planner aggregation is not included: the study plan and flashcard deck remain per topic and the subject page links into them.
 - automatic transcription of an arbitrary past paper into an auto-marked attempt. Past papers produce cited solutions and pattern-shaped fresh mocks; the exact original paper is not converted into MCQ/numeric/short questions by OCR.
 - audio/podcast, voice quiz, animated whiteboard or video;
+- generic 3D generation. Interactive 3D is intentionally limited to four fixed, source-grounded presets: atom, solar system, cell and volcano. Notes that do not clearly describe one of those structures are routed to a flow, comparison or plot instead. A stronger model would not by itself remove this limit: supporting arbitrary 3D topics would require new renderers or assets, a sandboxed runtime and additional accuracy checks;
 - arbitrary 3D mini-apps, Python/Blender sandboxes, a general physics simulation engine or arbitrary code execution beyond the four preset 3D study models and the one Bayes lab;
 - Docker containers, per-user cloud environments, accounts, sync, a database or queues.
 
