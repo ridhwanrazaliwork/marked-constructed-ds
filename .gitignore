@@ -3,3 +3,5 @@ node_modules/
 data/
 .tmp/
 *.log
+demo-video/
+DEMO_VIDEO_SCRIPT.md

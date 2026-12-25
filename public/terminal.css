@@ -469,6 +469,7 @@ body[data-route="home"] #app {
 .selected-files li {
   border-color: var(--line-strong);
   border-radius: 3px;
+  color: var(--ink);
   background: #f8faf2;
 }
 

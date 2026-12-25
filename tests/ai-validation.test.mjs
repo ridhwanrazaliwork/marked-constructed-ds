@@ -307,6 +307,18 @@ test("plot visual specs validate numbers, chart shape and citations", () => {
   assert.equal(checked.series.length, 2);
   assert.deepEqual(checked.guides[0].from, [1.8, 5]);
 
+  // Small tables can contain a category with only one observed row. That point
+  // is still honest scatter data; requiring a second point forced the router
+  // to discard an otherwise valid Iris plot and fall back to a flow diagram.
+  const singletonSeries = structuredClone(valid);
+  singletonSeries.series.push({ label: "Virginica", points: [{ x: 4.9, y: 6.5 }] });
+  assert.equal(validateDiagram(singletonSeries, new Set(["s1"])).series.length, 3);
+
+  const onePointLine = structuredClone(valid);
+  onePointLine.chart = "line";
+  onePointLine.series = [{ label: "Only one", points: [{ x: 1, y: 2 }] }];
+  assert.throws(() => validateDiagram(onePointLine, new Set(["s1"])), /needs 2–24 points/);
+
   const bar = validateDiagram(
     {
       type: "plot",
