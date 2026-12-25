@@ -111,6 +111,8 @@ Three small notes files are ready to upload as separate topics to demonstrate th
 
 Upload one as a topic, then open **Study brief → Generate study brief**. The visual router runs on topic notes only; a past paper is not required and does not need to match the topic. The temporary QA topics used for this test were removed after verification.
 
+The recording-ready narration, shot list and opening-image prompt are in [DEMO_VIDEO_SCRIPT.md](DEMO_VIDEO_SCRIPT.md).
+
 ## The flow
 
 1. **Upload.** Drag in or browse for notes. A small upload form accepts an optional title and subject. Files are parsed server-side with `pdf-parse`/`pdfjs-dist`, `mammoth`, `JSZip` and a UTF-8 text decoder. A PDF with no text layer (or an uploaded image) is rendered to a PNG and transcribed by the vision model into Markdown, with maths kept as LaTeX; OCR needs the Azure AI connection and is capped at `MARKED_OCR_MAX_PAGES` pages per file (default 30).
