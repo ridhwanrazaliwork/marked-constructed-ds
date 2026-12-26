@@ -5,12 +5,18 @@ import {
   buildResponsesUrl,
   externalReferenceMatch,
   fallbackVisualSpec,
+  generateBrief,
+  generateBriefVisual,
   getAiConfig,
+  hasPlotableNumericData,
   makeSourceDigest,
+  parseJsonOutput,
   questionQuotas,
+  runGuidedBrief,
   runVisualRouter,
   stripSourceMarkersDeep,
   validateBrief,
+  validateBriefPlan,
   validateDiagram,
   validateExamQuestions
 } from "../lib/ai.mjs";
@@ -81,6 +87,12 @@ test("source digest keeps ids and reports truncation", () => {
   );
   assert.equal(large.truncated, true);
   assert.ok(large.includedIds.length >= 1);
+});
+
+test("JSON parsing recovers raw LaTeX escapes from model output", () => {
+  const raw = '{"formula":"P = \\frac{a}{b} + \\log(x) + \\sigma^2"}';
+  const parsed = parseJsonOutput(raw);
+  assert.equal(parsed.formula, "P = \\frac{a}{b} + \\log(x) + \\sigma^2");
 });
 
 test("a valid study brief passes and the seed brief is valid", async () => {
@@ -529,4 +541,246 @@ test("exam generation can require misconception notes for MCQ and numeric questi
   );
   assert.ok(seed.exams[0].questions.filter((question) => question.type === "mcq").every((question) => question.optionNotes?.length === 4));
   assert.ok(seed.exams[0].questions.filter((question) => question.type === "numeric").every((question) => question.misconception));
+});
+
+test("guided brief preserves worked examples and repairs a gap found by its coverage audit", async () => {
+  const plan = {
+    overview: "These notes explain how a prior becomes a posterior and why a test result also depends on the base rate.",
+    sections: [
+      {
+        heading: "The update rule",
+        focus: "Explain how evidence changes a prior probability and apply the rule to a positive test.",
+        mustInclude: ["Worked update after a positive test"],
+        sourceIds: ["s1", "s2"]
+      },
+      {
+        heading: "Reading predictive value",
+        focus: "Explain why the same test can imply different positive predictive values in different groups.",
+        mustInclude: ["Base-rate effect on positive predictive value"],
+        sourceIds: ["s3"]
+      }
+    ],
+    keyTerms: [{ term: "Prior", definition: "A probability held before the evidence arrives.", sourceIds: ["s1"] }]
+  };
+  const baseSection = {
+    heading: "The update rule",
+    summary: "A prior is updated after evidence arrives. The posterior combines the prior with the likelihood of the observed evidence.",
+    bullets: ["The prior comes before the evidence.", "The posterior is the revised probability."],
+    formula: "P(H \\mid E)",
+    workedExamples: [],
+    sourceIds: ["s1", "s2"]
+  };
+  let sectionCalls = 0;
+  let auditCalls = 0;
+  const seen = [];
+  const result = await runGuidedBrief({
+    config: { model: "fake-model" },
+    title: "Guided test",
+    subject: "Testing",
+    sources,
+    callModel: async ({ instructions }) => {
+      if (instructions.includes("BRIEF PLANNER")) {
+        seen.push("plan");
+        return { text: JSON.stringify(plan), usage: { total_tokens: 100 } };
+      }
+      if (instructions.includes("SECTION WRITER")) {
+        seen.push(instructions.includes("COVERAGE REPAIR") ? "repair" : "write");
+        if (instructions.includes("TARGET SECTION 1 OF 2")) {
+          sectionCalls += 1;
+          if (sectionCalls === 1) return { text: '{"heading":"Broken"}' };
+          if (instructions.includes("COVERAGE REPAIR")) {
+            return {
+              text: JSON.stringify({
+                ...baseSection,
+                workedExamples: [
+                  {
+                    title: "Positive test update",
+                    question: "What is the updated probability after a positive test?",
+                    steps: ["Start from the prior.", "Weight it by the likelihood of a positive test."],
+                    answer: "The posterior is the normalised weighted probability.",
+                    sourceIds: ["s2"]
+                  }
+                ]
+              }),
+              usage: { total_tokens: 200 }
+            };
+          }
+          return { text: JSON.stringify(baseSection), usage: { total_tokens: 180 } };
+        }
+        return {
+          text: JSON.stringify({
+            heading: "Reading predictive value",
+            summary: "A positive predictive value asks how likely the condition is among people who tested positive. That depends on how common the condition was before testing.",
+            bullets: ["A positive result has a different meaning when the base rate changes."],
+            formula: null,
+            sourceIds: ["s3"]
+          }),
+          usage: { total_tokens: 160 }
+        };
+      }
+      if (instructions.includes("BRIEF COVERAGE REVIEWER")) {
+        auditCalls += 1;
+        seen.push("audit-" + auditCalls);
+        return {
+          text: JSON.stringify(
+            auditCalls === 1
+              ? {
+                  verdict: "needs_revision",
+                  summary: "A worked update from the notes is missing.",
+                  missingSections: [{ index: 1, issue: "The worked positive-test update is omitted.", add: "Integrate the original worked calculation with its steps and answer." }]
+                }
+              : { verdict: "complete", summary: "The worked example and all main ideas are present.", missingSections: [] }
+          ),
+          usage: { total_tokens: 90 }
+        };
+      }
+      throw new Error("Unexpected request: " + instructions.slice(0, 80));
+    }
+  });
+  assert.deepEqual(seen, ["plan", "write", "write", "write", "audit-1", "repair", "audit-2"]);
+  assert.equal(result.pipeline, "guided-sections-v1");
+  assert.equal(result.brief.sections.length, 2);
+  assert.equal(result.brief.sections[0].workedExamples.length, 1);
+  assert.equal(result.brief.sections[0].workedExamples[0].steps.length, 2);
+  assert.equal(result.quality.coverageReview, "complete");
+  assert.equal(result.quality.reviewPasses, 2);
+  assert.equal(result.quality.revisedSections.length, 1);
+  assert.equal(result.usage.length, 6);
+});
+
+test("generateBrief runs the guided pipeline before the visual router", async () => {
+  const flow = {
+    type: "flow",
+    title: "How the posterior is formed",
+    caption: "A sourced reading path from the prior through the evidence to the posterior.",
+    steps: [
+      { label: "Prior", detail: "Begin with the probability before evidence arrives.", sourceIds: ["s1"] },
+      { label: "Evidence", detail: "Use the likelihood of the evidence.", sourceIds: ["s2"] },
+      { label: "Posterior", detail: "Update the prior to the probability after evidence.", sourceIds: ["s3"] }
+    ]
+  };
+  let visualGenerations = 0;
+  const generated = await generateBrief(
+    { model: "fake-model", enabled: true },
+    { title: "Guided test", subject: "Testing", sources },
+    {
+      callModel: async ({ instructions }) => {
+        if (instructions.includes("BRIEF PLANNER")) {
+          return {
+            text: JSON.stringify({
+              overview: "A short plan for prior, evidence and posterior.",
+              sections: [
+                { heading: "Before and after evidence", focus: "Explain prior, likelihood and posterior as a sequence.", mustInclude: ["Prior before evidence", "Posterior after evidence"], sourceIds: ["s1", "s3"] },
+                { heading: "Weighing the evidence", focus: "Explain that a likelihood is the chance of evidence under a hypothesis.", mustInclude: ["Likelihood meaning"], sourceIds: ["s2"] }
+              ],
+              keyTerms: []
+            })
+          };
+        }
+        if (instructions.includes("SECTION WRITER")) {
+          const second = instructions.includes("TARGET SECTION 2 OF 2");
+          return {
+            text: JSON.stringify({
+              heading: second ? "Weighing the evidence" : "Before and after evidence",
+              summary: second
+                ? "A likelihood describes how probable the observed evidence is if a hypothesis is true. It is the ingredient that connects evidence to a hypothesis."
+                : "A prior is the probability before evidence. The posterior is the updated probability after that evidence is taken into account.",
+              bullets: second
+                ? ["The likelihood is conditional on the hypothesis."]
+                : ["The prior comes before evidence.", "The posterior follows the update."],
+              formula: null,
+              sourceIds: second ? ["s2"] : ["s1", "s3"]
+            })
+          };
+        }
+        if (instructions.includes("BRIEF COVERAGE REVIEWER")) {
+          return { text: JSON.stringify({ verdict: "complete", summary: "The plan is covered.", missingSections: [] }) };
+        }
+        if (instructions.includes("visual-format router")) {
+          return { text: JSON.stringify({ kind: "flow", reason: "The notes describe a sequence." }) };
+        }
+        if (instructions.includes("Create a FLOW for a process")) {
+          visualGenerations += 1;
+          return { text: JSON.stringify(flow) };
+        }
+        throw new Error("Unexpected request: " + instructions.slice(0, 80));
+      }
+    }
+  );
+  assert.equal(generated.pipeline, "guided-sections-v1");
+  assert.equal(generated.brief.sections.length, 2);
+  assert.equal(generated.brief.diagram.type, "flow");
+  assert.equal(generated.visualMeta.primaryKind, "flow");
+  assert.equal(visualGenerations, 1);
+});
+
+test("Try a plot is an optional hint that still requires real numeric values", async () => {
+  const brief = {
+    overview: "A summary of three connected ideas from the notes.",
+    sections: [
+      { heading: "Prior", summary: "A prior is the probability before evidence arrives.", bullets: ["A prior comes first."], sourceIds: ["s1"] },
+      { heading: "Likelihood", summary: "A likelihood is the evidence probability if the hypothesis is true.", bullets: ["A likelihood weighs evidence."], sourceIds: ["s2"] },
+      { heading: "Posterior", summary: "The posterior is the updated probability after evidence.", bullets: ["The posterior comes last."], sourceIds: ["s3"] }
+    ],
+    keyTerms: []
+  };
+  const bar = {
+    type: "plot",
+    chart: "bar",
+    title: "Evidence counts",
+    caption: "The counts reported in the source material.",
+    xLabel: "Group",
+    yLabel: "Count",
+    bars: [{ label: "First", value: 3 }, { label: "Second", value: 5 }],
+    sourceIds: ["s1"]
+  };
+  const numericSources = [{ id: "s1", locator: "p. 1", text: "The first group has 3 patients and the second group has 5 patients." }];
+  assert.equal(hasPlotableNumericData(sources), false);
+  assert.equal(hasPlotableNumericData(numericSources), true);
+  let routeCalls = 0;
+  const chosen = await generateBriefVisual(
+    { model: "fake-model", enabled: true },
+    { title: "Test", subject: "Testing", brief, sources: numericSources, kind: "plot" },
+    {
+      callModel: async ({ instructions }) => {
+        if (instructions.includes("visual-format router")) routeCalls += 1;
+        if (instructions.includes("Create a PLOT:")) return { text: JSON.stringify(bar) };
+        throw new Error("Unexpected request");
+      }
+    }
+  );
+  assert.equal(chosen.diagram.type, "plot");
+  assert.equal(chosen.visualMeta.manual, true);
+  assert.equal(routeCalls, 0);
+
+  let modelCalls = 0;
+  await assert.rejects(
+    () =>
+      generateBriefVisual(
+        { model: "fake-model", enabled: true },
+        { title: "Test", subject: "Testing", brief, sources, kind: "plot" },
+        { callModel: async () => { modelCalls += 1; return { text: "{}" }; } }
+      ),
+    /do not contain enough real numeric values/
+  );
+  assert.equal(modelCalls, 0);
+  await assert.rejects(
+    () =>
+      generateBriefVisual(
+        { model: "fake-model", enabled: true },
+        { title: "Test", subject: "Testing", brief, sources: numericSources, kind: "plot" },
+        { callModel: async () => ({ text: '{"type":"plot","title":"Not enough data"}' }) }
+      ),
+    /tried a plot but could not ground one/
+  );
+  await assert.rejects(
+    () =>
+      generateBriefVisual(
+        { model: "fake-model", enabled: true },
+        { title: "Test", subject: "Testing", brief, sources: numericSources, kind: "scene3d" },
+        { callModel: async () => { modelCalls += 1; return { text: "{}" }; } }
+      ),
+    /Interactive 3D stays automatic/
+  );
+  assert.equal(modelCalls, 0);
 });

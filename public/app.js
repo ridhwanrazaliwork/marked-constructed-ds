@@ -1723,6 +1723,13 @@ function sourcesTabTemplate(data) {
 }
 
 function briefSectionTemplate(section) {
+  const examples = Array.isArray(section.workedExamples) ? section.workedExamples : [];
+  const formulas = section.formula
+    ? String(section.formula)
+        .split(/\r?\n+/)
+        .map((formula) => formula.trim())
+        .filter(Boolean)
+    : [];
   return `
     <section class="brief-section">
       <div class="brief-section-head">
@@ -1730,8 +1737,62 @@ function briefSectionTemplate(section) {
         <span class="citations">${citationChips(section.sourceIds)}</span>
       </div>
       <p class="brief-summary">${esc(section.summary)}</p>
-      ${section.formula ? `<div class="formula" data-tex="${esc(section.formula)}">${esc(section.formula)}</div>` : ""}
+      ${formulas.map((formula) => `<div class="formula" data-tex="${esc(formula)}">${esc(formula)}</div>`).join("")}
       <ul class="brief-bullets">${section.bullets.map((bullet) => `<li>${esc(bullet)}</li>`).join("")}</ul>
+      ${
+        examples.length
+          ? `<div class="worked-examples">
+              ${examples
+                .map(
+                  (example) => `
+                    <article class="worked-example">
+                      <div class="worked-example-head">
+                        <div>
+                          <p class="kicker">Worked example · from your notes</p>
+                          <h4>${esc(example.title)}</h4>
+                        </div>
+                        <span class="citations">${citationChips(example.sourceIds)}</span>
+                      </div>
+                      <p class="worked-example-question"><strong>Question.</strong> ${esc(example.question)}</p>
+                      <ol class="worked-example-steps">${example.steps.map((step) => `<li>${esc(step)}</li>`).join("")}</ol>
+                      <p class="worked-example-answer"><span>Final answer</span>${esc(example.answer)}</p>
+                    </article>
+                  `
+                )
+                .join("")}
+            </div>`
+          : ""
+      }
+    </section>
+  `;
+}
+
+function briefVisualToolbarTemplate(data) {
+  if (!aiEnabled()) return "";
+  const current = data.brief?.diagram?.type || "";
+  const manual = Boolean(data.brief?.visualMeta?.manual);
+  const choices = [
+    ["auto", "Auto"],
+    ["flow", "Process flow"],
+    ["compare", "Compare"],
+    ["plot", "Try a plot"]
+  ];
+  return `
+    <section class="brief-visual-tools" aria-label="Visual note controls">
+      <div class="brief-visual-tools-copy">
+        <p class="kicker">Visual note controls</p>
+        <strong>Choose what Marked should draw from your notes.</strong>
+        <span>This rebuilds only the visual. Your written study notes stay as they are.</span>
+      </div>
+      <div class="brief-visual-choices" role="group" aria-label="Visual format">
+        ${choices
+          .map(([kind, label]) => {
+            const active = kind === "auto" ? !manual : manual && current === kind;
+            return `<button class="visual-choice${active ? " is-active" : ""}" type="button" data-brief-visual="${kind}" aria-pressed="${active ? "true" : "false"}">${label}</button>`;
+          })
+          .join("")}
+      </div>
+      <p class="brief-visual-hint">Auto lets Marked choose. Try a plot asks for a chart only when your notes contain real numeric values. Interactive 3D appears automatically when the notes fit a supported structure.</p>
     </section>
   `;
 }
@@ -2816,6 +2877,17 @@ function bayesLabTemplate(data) {
 
 function briefDocumentTemplate(data) {
   const brief = data.brief;
+  const workedExampleCount = (brief.sections || []).reduce(
+    (count, section) => count + (Array.isArray(section.workedExamples) ? section.workedExamples.length : 0),
+    0
+  );
+  const guided = brief.pipeline === "guided-sections-v1";
+  const reviewLabel =
+    brief.quality?.coverageReview === "complete"
+      ? "coverage checked"
+      : brief.quality?.coverageReview === "needs_revision"
+        ? "review notes available"
+        : "";
   return `
     <article class="brief-document">
       <header class="brief-header">
@@ -2825,6 +2897,7 @@ function briefDocumentTemplate(data) {
 ${brief.coverage?.truncated ? `<p class="inline-note">This topic was longer than the generation window, so the brief used a selection of its source excerpts. Every citation still points to an original passage.</p>` : ""}
       </header>
       ${briefDiagramTemplate(brief.diagram)}
+      ${briefVisualToolbarTemplate(data)}
       ${bayesLabTemplate(data)}
       <div class="brief-sections">${brief.sections.map(briefSectionTemplate).join("")}</div>
       ${
@@ -2848,6 +2921,11 @@ ${brief.coverage?.truncated ? `<p class="inline-note">This topic was longer than
       }
       <footer class="brief-footer">
         <span>Generated ${brief.model ? `with ${esc(brief.model)} · ` : ""}${formatDateTime(brief.generatedAt)}</span>
+        ${
+          guided
+            ? `<span class="brief-quality">Guided notes · ${brief.sections.length} sections · ${workedExampleCount} worked ${plural(workedExampleCount, "example")}${reviewLabel ? ` · ${reviewLabel}` : ""}</span>`
+            : ""
+        }
       </footer>
     </article>
   `;
@@ -2882,13 +2960,13 @@ function briefTabTemplate(data) {
       <p class="kicker">Study brief</p>
       <h2>Generate a study brief.</h2>
       <p class="generate-copy">
-        Marked will build a brief from this topic's sources: key ideas, formulas,
-        definitions and a source reference for each section.
+        Marked plans the topics, writes each section separately, keeps worked examples,
+        and checks the result against your notes. Every section stays tied to its source.
       </p>
       <button class="btn btn-primary btn-large" type="button" data-action="generate-brief" data-label="Generate study brief" ${offline ? "disabled" : ""}>
-        Generate study brief <span aria-hidden="true">→</span>
+        Build guided study notes <span aria-hidden="true">→</span>
       </button>
-      ${offline ? `<p class="inline-note">${esc(aiOffMessage())}</p>` : `<p class="inline-note">Uses ${esc(aiModelLabel())} · usually a few seconds.</p>`}
+      ${offline ? `<p class="inline-note">${esc(aiOffMessage())}</p>` : `<p class="inline-note">Uses ${esc(aiModelLabel())} · written section by section and reviewed for gaps, so it takes longer than a one-shot summary.</p>`}
     </div>
   `;
 }
@@ -3437,7 +3515,7 @@ function renderNotebook(data, tab) {
   if (tab === "sources") {
     contextAction = `<button class="btn btn-primary btn-small" type="button" data-focus-add-files>Add files <span aria-hidden="true">＋</span></button>`;
   } else if (tab === "brief" && aiEnabled()) {
-    const label = data.brief ? "Regenerate brief" : "Generate study brief";
+    const label = data.brief ? "Rebuild guided brief" : "Generate study brief";
     contextAction = `<button class="btn btn-primary btn-small" type="button" data-action="generate-brief" data-label="${label}">${label}</button>`;
   } else if (tab === "cards" && aiEnabled()) {
     const label = cards.length ? "Generate new deck" : "Generate flashcards";
@@ -3658,8 +3736,12 @@ function bindNotebook(data, tab) {
       if (button.disabled) return;
       hideNotebookError();
       const label = button.dataset.label || "Generate study brief";
-      if (data.brief && !window.confirm("Replace the current study brief with a fresh one?")) return;
-      setButtonBusy(button, "Writing your brief…");
+      if (
+        data.brief &&
+        !window.confirm("Replace the current study brief with freshly planned and reviewed notes?")
+      )
+        return;
+      setButtonBusy(button, "Planning and checking notes…");
       try {
         await api(`/api/notebooks/${encodeURIComponent(id)}/brief`, {
           method: "POST",
@@ -3673,6 +3755,38 @@ function bindNotebook(data, tab) {
         if (seq !== state.seq) return;
         showNotebookError(error.message || "The study brief could not be generated.");
         resetButton(button, label);
+      }
+    });
+  });
+
+  appEl.querySelectorAll("[data-brief-visual]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      if (button.disabled) return;
+      hideNotebookError();
+      const kind = button.dataset.briefVisual;
+      const label = button.textContent.trim();
+      const busyLabel =
+        kind === "scene3d"
+          ? "Building the 3D model…"
+          : kind === "plot"
+            ? "Building the plot…"
+            : "Rebuilding the visual…";
+      setButtonBusy(button, busyLabel);
+      try {
+        const result = await api(`/api/notebooks/${encodeURIComponent(id)}/brief/visual`, {
+          method: "POST",
+          headers: JSON_HEADERS,
+          body: JSON.stringify({ kind })
+        });
+        if (seq !== state.seq) return;
+        await loadNotebookIntoView(id, "brief");
+        const built = result.brief?.diagram?.type || "visual";
+        const names = { flow: "process flow", compare: "comparison", plot: "plot", scene3d: "interactive 3D model" };
+        showToast(`Built a new ${names[built] || built} from your notes.`);
+      } catch (error) {
+        if (seq !== state.seq) return;
+        resetButton(button, label);
+        showNotebookError(error.message || "The visual note could not be rebuilt.");
       }
     });
   });

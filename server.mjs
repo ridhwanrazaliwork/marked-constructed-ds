@@ -21,6 +21,7 @@ import { SubjectStore } from "./lib/subject-store.mjs";
 import {
   getAiConfig,
   generateBrief,
+  generateBriefVisual,
   generateExam,
   generateFlashcards,
   generatePastPaperAnalysis,
@@ -983,6 +984,48 @@ async function handleCreateBrief(req, res, id) {
   sendJson(res, 200, { brief: notebook.brief });
 }
 
+async function handleGenerateBriefVisual(req, res, id) {
+  const config = ensureAiOrThrow();
+  const notebook = await getNotebookOrThrow(id);
+  if (!notebook.brief) {
+    const error = new Error("Generate a study brief before choosing its visual note.");
+    error.status = 400;
+    throw error;
+  }
+  const body = await requireJson(req);
+  const kind = String(body.kind || "auto").trim().toLowerCase();
+  if (!["auto", "flow", "compare", "plot"].includes(kind)) {
+    const error = new Error("Choose auto, flow, compare or plot. Interactive 3D stays automatic.");
+    error.status = 400;
+    throw error;
+  }
+  const included = new Set(notebook.brief.coverage?.includedSourceIds || []);
+  const sources =
+    notebook.brief.coverage?.truncated && included.size
+      ? notebook.sources.filter((source) => included.has(source.id))
+      : notebook.sources;
+  if (!sources.length) {
+    const error = new Error("This topic has no extracted sources to build a visual from.");
+    error.status = 400;
+    throw error;
+  }
+  const generated = await generateBriefVisual(config, {
+    title: notebook.title,
+    subject: notebook.subject,
+    brief: notebook.brief,
+    sources,
+    kind
+  });
+  notebook.brief.diagram = generated.diagram;
+  notebook.brief.visualMeta = {
+    ...generated.visualMeta,
+    requestedKind: kind === "auto" ? null : kind,
+    manual: kind !== "auto"
+  };
+  await store.saveNotebook(notebook);
+  sendJson(res, 200, { brief: notebook.brief });
+}
+
 async function handleUpdatePlan(req, res, id) {
   const notebook = await getNotebookOrThrow(id);
   const body = await requireJson(req);
@@ -1525,6 +1568,10 @@ async function handleApi(req, res, pathname) {
     }
     if (parts.length === 3 && parts[2] === "brief" && method === "POST") {
       await handleCreateBrief(req, res, id);
+      return;
+    }
+    if (parts.length === 4 && parts[2] === "brief" && parts[3] === "visual" && method === "POST") {
+      await handleGenerateBriefVisual(req, res, id);
       return;
     }
     if (parts.length === 3 && parts[2] === "files" && method === "POST") {
